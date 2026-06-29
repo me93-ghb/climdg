@@ -27,7 +27,9 @@ pub struct Node {
     pub label: String,
     pub path: Option<String>, // relative path for notes; None for tag/ghost
     pub degree: usize,
-    // no pos/vel yet — layout is phase 2, adds them then.
+    pub x: f64, // layout position (set by layout::layout); 0.0 until laid out
+    pub y: f64,
+    // no velocity field — the cooling-capped integrator doesn't need one.
 }
 
 #[derive(Debug, Serialize)]
@@ -116,7 +118,7 @@ pub fn build(files: &[String], parsed: &[ParsedFile], opts: &BuildOpts) -> Graph
             kind: NodeKind::Note,
             label: basename_no_ext(f),
             path: Some(f.clone()),
-            degree: 0,
+            degree: 0, x: 0.0, y: 0.0,
         });
     }
 
@@ -155,7 +157,7 @@ pub fn build(files: &[String], parsed: &[ParsedFile], opts: &BuildOpts) -> Graph
                             kind: NodeKind::Ghost,
                             label: name.clone(),
                             path: None,
-                            degree: 0,
+                            degree: 0, x: 0.0, y: 0.0,
                         });
                         id
                     });
@@ -178,7 +180,7 @@ pub fn build(files: &[String], parsed: &[ParsedFile], opts: &BuildOpts) -> Graph
                         kind: NodeKind::Ghost,
                         label: name.clone(),
                         path: None,
-                        degree: 0,
+                        degree: 0, x: 0.0, y: 0.0,
                     });
                     id
                 });
@@ -195,7 +197,7 @@ pub fn build(files: &[String], parsed: &[ParsedFile], opts: &BuildOpts) -> Graph
                         kind: NodeKind::Tag,
                         label: format!("#{tag}"),
                         path: None,
-                        degree: 0,
+                        degree: 0, x: 0.0, y: 0.0,
                     });
                     id
                 });
@@ -224,7 +226,9 @@ impl Graph {
     }
 
     pub fn to_dot(&self) -> String {
-        let mut s = String::from("digraph climdg {\n  node [shape=ellipse];\n");
+        // Positions are baked in — render with `neato -n -Tsvg` (or fdp) to honor them.
+        const SCALE: f64 = 400.0; // unit box -> points, so nodes don't overlap
+        let mut s = String::from("// climdg layout — render: neato -n -Tsvg this.dot\ndigraph climdg {\n  node [shape=ellipse];\n");
         for n in &self.nodes {
             let shape = match n.kind {
                 NodeKind::Note => "ellipse",
@@ -232,10 +236,12 @@ impl Graph {
                 NodeKind::Ghost => "ellipse,style=dashed",
             };
             s.push_str(&format!(
-                "  n{} [label=\"{}\", shape={}];\n",
+                "  n{} [label=\"{}\", shape={}, pos=\"{:.1},{:.1}!\"];\n",
                 n.id,
                 dot_escape(&n.label),
-                shape
+                shape,
+                n.x * SCALE,
+                n.y * SCALE,
             ));
         }
         for e in &self.edges {

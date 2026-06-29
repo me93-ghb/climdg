@@ -2,6 +2,7 @@
 //! TUI/layout come later (see SPEC phases 2+). This binary parses and exports.
 
 mod graph;
+mod layout;
 mod parse;
 
 use clap::{Parser, ValueEnum};
@@ -41,6 +42,14 @@ struct Cli {
     #[arg(long, value_delimiter = ',', default_value = "md,markdown")]
     ext: Vec<String>,
 
+    /// Layout RNG seed — same seed gives the same layout every run
+    #[arg(long, default_value_t = 42)]
+    seed: u64,
+
+    /// Force-layout iterations
+    #[arg(long, default_value_t = 500)]
+    iterations: u32,
+
     /// Write graph as JSON to FILE ("-" for stdout)
     #[arg(long, value_name = "FILE")]
     export_json: Option<String>,
@@ -76,7 +85,15 @@ fn main() -> ExitCode {
         ghost: !cli.no_ghost,
         embeds: cli.embeds,
     };
-    let g = graph::build(&files, &parsed, &opts);
+    let mut g = graph::build(&files, &parsed, &opts);
+    layout::layout(
+        &mut g,
+        &layout::LayoutParams {
+            seed: cli.seed,
+            iterations: cli.iterations,
+            ..Default::default()
+        },
+    );
 
     let mut wrote = false;
     if let Some(dest) = &cli.export_json {
