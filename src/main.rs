@@ -52,6 +52,10 @@ struct Cli {
     #[arg(long, default_value_t = 500)]
     iterations: u32,
 
+    /// Neighborhood hops shown when drilling into a node's ego-graph
+    #[arg(long, default_value_t = 1)]
+    ego_hops: usize,
+
     /// Write graph as JSON to FILE ("-" for stdout)
     #[arg(long, value_name = "FILE")]
     export_json: Option<String>,
@@ -116,7 +120,7 @@ fn main() -> ExitCode {
     if headless {
         summary(&g, &cli.vault.display().to_string(), true);
     } else if std::io::stdout().is_terminal() {
-        if let Err(e) = tui::run(&g, &cli.vault.display().to_string()) {
+        if let Err(e) = tui::run(&g, &cli.vault.display().to_string(), cli.ego_hops, cli.seed) {
             eprintln!("error: {e}");
             return ExitCode::FAILURE;
         }

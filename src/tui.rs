@@ -3,7 +3,8 @@
 //! nearest node within a 45° cone. Focus + neighbors are highlighted and labeled;
 //! focus-incident edges are brightened, the rest faded. No drill-in yet (phase 5).
 
-use crate::graph::{Graph, Node, NodeKind};
+use crate::graph::{Edge, Graph, Node, NodeKind};
+use crate::layout::{layout, LayoutParams};
 use ratatui::{
     crossterm::event::{self, Event, KeyCode, KeyModifiers},
     layout::{Constraint, Layout, Rect},
@@ -16,7 +17,7 @@ use ratatui::{
     },
     DefaultTerminal, Frame,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy)]
 enum Dir {
@@ -38,38 +39,143 @@ impl Dir {
     }
 }
 
-/// Take over the terminal, draw the graph, and run the focus-navigation loop.
-pub fn run(graph: &Graph, vault: &str) -> std::io::Result<()> {
+/// A view in the drill stack: an owned (sub)graph, the focused node within it,
+/// and a map from local node index back to the master graph's node id.
+struct View {
+    graph: Graph,
+    focus: usize,
+    to_master: Vec<usize>,
+}
+
+/// Take over the terminal, draw the graph, and run the navigation loop.
+/// `master` is the whole-vault graph; ego views are always cut from it.
+pub fn run(master: &Graph, vault: &str, ego_hops: usize, seed: u64) -> std::io::Result<()> {
     let mut terminal = ratatui::init(); // raw mode + alt screen + panic-restore hook
-    let result = event_loop(&mut terminal, graph, vault);
+    let result = event_loop(&mut terminal, master, vault, ego_hops, seed);
     ratatui::restore();
     result
 }
 
-fn event_loop(terminal: &mut DefaultTerminal, graph: &Graph, vault: &str) -> std::io::Result<()> {
-    let mut focus = most_connected(graph);
+fn event_loop(
+    terminal: &mut DefaultTerminal,
+    master: &Graph,
+    vault: &str,
+    ego_hops: usize,
+    seed: u64,
+) -> std::io::Result<()> {
+    let mut stack: Vec<View> = vec![root_view(master)];
     loop {
-        terminal.draw(|f| ui(f, graph, vault, focus))?;
-        if let Event::Key(k) = event::read()? {
-            let quit = matches!(k.code, KeyCode::Char('q') | KeyCode::Esc)
-                || (k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL));
-            if quit {
-                return Ok(());
+        {
+            let v = stack.last().expect("stack is never empty");
+            terminal.draw(|f| ui(f, &v.graph, vault, v.focus, stack.len()))?;
+        }
+        let Event::Key(k) = event::read()? else {
+            continue;
+        };
+        if matches!(k.code, KeyCode::Char('q'))
+            || (k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL))
+        {
+            return Ok(());
+        }
+        match k.code {
+            KeyCode::Char('h') | KeyCode::Left => move_focus(&mut stack, Dir::Left),
+            KeyCode::Char('j') | KeyCode::Down => move_focus(&mut stack, Dir::Down),
+            KeyCode::Char('k') | KeyCode::Up => move_focus(&mut stack, Dir::Up),
+            KeyCode::Char('l') | KeyCode::Right => move_focus(&mut stack, Dir::Right),
+            KeyCode::Enter | KeyCode::Char('o') => {
+                let v = stack.last().expect("stack is never empty");
+                let center = v.to_master[v.focus];
+                stack.push(ego_view(master, center, ego_hops, seed));
             }
-            let dir = match k.code {
-                KeyCode::Char('h') | KeyCode::Left => Some(Dir::Left),
-                KeyCode::Char('j') | KeyCode::Down => Some(Dir::Down),
-                KeyCode::Char('k') | KeyCode::Up => Some(Dir::Up),
-                KeyCode::Char('l') | KeyCode::Right => Some(Dir::Right),
-                _ => None,
-            };
-            if let Some(dir) = dir {
-                if let Some(next) = nearest_in_direction(graph, focus, dir) {
-                    focus = next;
+            // drill out: pop back to the broader view (root "out" is a no-op)
+            KeyCode::Esc | KeyCode::Char('O') | KeyCode::Backspace => {
+                if stack.len() > 1 {
+                    stack.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn move_focus(stack: &mut [View], dir: Dir) {
+    let v = stack.last_mut().expect("stack is never empty");
+    if let Some(next) = nearest_in_direction(&v.graph, v.focus, dir) {
+        v.focus = next;
+    }
+}
+
+/// Whole-vault root view: the master graph as-is, focus at the hub.
+fn root_view(master: &Graph) -> View {
+    View {
+        graph: master.clone(),
+        focus: most_connected(master),
+        to_master: (0..master.nodes.len()).collect(),
+    }
+}
+
+/// Build the ego-graph of `center`: center + its `hops`-hop neighborhood in the
+/// master graph, re-indexed into a fresh sub-graph with its own local layout.
+fn ego_view(master: &Graph, center: usize, hops: usize, seed: u64) -> View {
+    let adj = adjacency(master);
+    let mut visible = vec![center]; // center first
+    let mut seen: HashSet<usize> = HashSet::from([center]);
+    let mut frontier = vec![center];
+    for _ in 0..hops {
+        let mut next = Vec::new();
+        for &u in &frontier {
+            for &w in &adj[u] {
+                if seen.insert(w) {
+                    visible.push(w);
+                    next.push(w);
                 }
             }
         }
+        frontier = next;
     }
+
+    let local_of: HashMap<usize, usize> =
+        visible.iter().enumerate().map(|(i, &m)| (m, i)).collect();
+    let mut nodes: Vec<Node> = visible
+        .iter()
+        .enumerate()
+        .map(|(i, &m)| {
+            let src = &master.nodes[m];
+            Node {
+                id: i,
+                kind: src.kind,
+                label: src.label.clone(),
+                path: src.path.clone(),
+                degree: 0,
+                x: 0.0,
+                y: 0.0,
+            }
+        })
+        .collect();
+    let mut edges = Vec::new();
+    for e in &master.edges {
+        if let (Some(&s), Some(&t)) = (local_of.get(&e.source), local_of.get(&e.target)) {
+            edges.push(Edge { source: s, target: t, weight: e.weight, kind: e.kind });
+        }
+    }
+    for e in &edges {
+        nodes[e.source].degree += 1;
+        nodes[e.target].degree += 1;
+    }
+
+    let mut graph = Graph { nodes, edges };
+    layout(&mut graph, &LayoutParams { seed, ..Default::default() });
+    View { graph, focus: local_of[&center], to_master: visible }
+}
+
+/// Undirected adjacency lists over the master graph.
+fn adjacency(graph: &Graph) -> Vec<Vec<usize>> {
+    let mut adj = vec![Vec::new(); graph.nodes.len()];
+    for e in &graph.edges {
+        adj[e.source].push(e.target);
+        adj[e.target].push(e.source);
+    }
+    adj
 }
 
 /// Node id of the highest-degree node — the default focus / "home".
@@ -125,7 +231,8 @@ fn neighbors_of(graph: &Graph, focus: usize) -> HashSet<usize> {
 }
 
 /// Render one frame. Public so the headless TestBackend test can drive it.
-pub fn ui(frame: &mut Frame, graph: &Graph, vault: &str, focus: usize) {
+/// `depth` is the drill-stack depth (1 = whole vault).
+pub fn ui(frame: &mut Frame, graph: &Graph, vault: &str, focus: usize, depth: usize) {
     let [main, status] =
         Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(frame.area());
 
@@ -176,14 +283,18 @@ pub fn ui(frame: &mut Frame, graph: &Graph, vault: &str, focus: usize) {
     frame.render_widget(canvas, main);
 
     let focus_label = graph.nodes.get(focus).map(|n| n.label.as_str()).unwrap_or("—");
-    let notes = graph.nodes.iter().filter(|n| n.kind == NodeKind::Note).count();
+    let scope = if depth > 1 {
+        format!("ego·{focus_label} (depth {depth})")
+    } else {
+        "whole vault".to_string()
+    };
     let bar = format!(
-        " NORMAL · {} · focus: {} · {} nodes / {} edges ({} notes) · hjkl move · q quit ",
+        " NORMAL · {} · {} · focus: {} · {} nodes/{} edges · hjkl move · o drill · Esc out · q quit ",
         vault,
+        scope,
         focus_label,
         graph.nodes.len(),
         graph.edges.len(),
-        notes,
     );
     // fixed colors; honor NO_COLOR / <256-color degrade in phase 8 (polish).
     frame.render_widget(
@@ -288,7 +399,7 @@ mod tests {
         layout(&mut g, &LayoutParams::default());
         let focus = most_connected(&g);
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| ui(f, &g, "test-vault", focus)).unwrap();
+        term.draw(|f| ui(f, &g, "test-vault", focus, 1)).unwrap();
         let content: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
         assert!(content.contains("NORMAL"), "status bar should show the mode");
         assert!(content.contains("focus:"), "status bar should show focus");
@@ -296,5 +407,31 @@ mod tests {
             content.chars().any(|c| ('\u{2800}'..='\u{28FF}').contains(&c)),
             "expected braille glyphs"
         );
+    }
+
+    #[test]
+    fn ego_of_hub_includes_all_neighbors() {
+        let g = star(); // hub 0 + leaves 1,2,3
+        let v = ego_view(&g, 0, 1, 42);
+        assert_eq!(v.graph.nodes.len(), 4); // hub + 3 neighbors
+        assert_eq!(v.to_master[v.focus], 0); // focus maps back to the hub
+        assert_eq!(v.graph.edges.len(), 3); // all spokes preserved
+    }
+
+    #[test]
+    fn ego_of_leaf_is_just_leaf_and_hub() {
+        let g = star();
+        let v = ego_view(&g, 1, 1, 42); // leaf id 1 -> {leaf, hub}
+        assert_eq!(v.graph.nodes.len(), 2);
+        let masters: HashSet<usize> = v.to_master.iter().copied().collect();
+        assert_eq!(masters, HashSet::from([1, 0]));
+    }
+
+    #[test]
+    fn ego_two_hops_reaches_sibling_leaves() {
+        let g = star();
+        // from a leaf, 2 hops = leaf -> hub -> other leaves => whole star
+        let v = ego_view(&g, 1, 2, 42);
+        assert_eq!(v.graph.nodes.len(), 4);
     }
 }

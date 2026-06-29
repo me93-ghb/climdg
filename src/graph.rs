@@ -20,7 +20,7 @@ pub enum EdgeKind {
     Tag,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Node {
     pub id: usize,
     pub kind: NodeKind,
@@ -32,7 +32,7 @@ pub struct Node {
     // no velocity field — the cooling-capped integrator doesn't need one.
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Edge {
     pub source: usize,
     pub target: usize,
@@ -40,7 +40,7 @@ pub struct Edge {
     pub kind: EdgeKind,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Graph {
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
