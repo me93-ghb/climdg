@@ -1,0 +1,142 @@
+//! climdg — phase 1: walk a markdown vault, build the link graph, export it.
+//! TUI/layout come later (see SPEC phases 2+). This binary parses and exports.
+
+mod graph;
+mod parse;
+
+use clap::{Parser, ValueEnum};
+use graph::{BuildOpts, Graph, NodeKind};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+#[derive(Clone, ValueEnum)]
+enum TagMode {
+    Off,
+    Nodes,
+}
+
+#[derive(Parser)]
+#[command(name = "climdg", version, about = "Parse a markdown vault into a graph and export it")]
+struct Cli {
+    /// Path to the vault (a folder of markdown files)
+    vault: PathBuf,
+
+    /// Tag handling: ignore tags, or promote each tag to a node
+    #[arg(long, value_enum, default_value = "off")]
+    tags: TagMode,
+
+    /// Hide dangling-link (ghost) nodes
+    #[arg(long)]
+    no_ghost: bool,
+
+    /// Treat ![[embeds]] as edges
+    #[arg(long)]
+    embeds: bool,
+
+    /// Exclude a folder by name or path prefix (repeatable), e.g. --exclude _AI
+    #[arg(long, value_name = "DIR")]
+    exclude: Vec<String>,
+
+    /// Markdown extensions to include (comma-separated)
+    #[arg(long, value_delimiter = ',', default_value = "md,markdown")]
+    ext: Vec<String>,
+
+    /// Write graph as JSON to FILE ("-" for stdout)
+    #[arg(long, value_name = "FILE")]
+    export_json: Option<String>,
+
+    /// Write graph as Graphviz DOT to FILE ("-" for stdout)
+    #[arg(long, value_name = "FILE")]
+    export_dot: Option<String>,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+
+    if !cli.vault.is_dir() {
+        eprintln!("error: vault path is not a directory: {}", cli.vault.display());
+        return ExitCode::FAILURE;
+    }
+
+    let files = parse::discover(&cli.vault, &cli.ext, &cli.exclude);
+    if files.is_empty() {
+        eprintln!("warning: no markdown files found under {}", cli.vault.display());
+    }
+
+    let mut parsed = Vec::with_capacity(files.len());
+    for rel in &files {
+        match parse::parse_file(&cli.vault, rel) {
+            Ok(pf) => parsed.push(pf),
+            Err(e) => eprintln!("warning: skipping {rel}: {e}"),
+        }
+    }
+
+    let opts = BuildOpts {
+        tags_as_nodes: matches!(cli.tags, TagMode::Nodes),
+        ghost: !cli.no_ghost,
+        embeds: cli.embeds,
+    };
+    let g = graph::build(&files, &parsed, &opts);
+
+    let mut wrote = false;
+    if let Some(dest) = &cli.export_json {
+        if let Err(e) = write_out(dest, &g.to_json()) {
+            eprintln!("error writing JSON: {e}");
+            return ExitCode::FAILURE;
+        }
+        wrote = true;
+    }
+    if let Some(dest) = &cli.export_dot {
+        if let Err(e) = write_out(dest, &g.to_dot()) {
+            eprintln!("error writing DOT: {e}");
+            return ExitCode::FAILURE;
+        }
+        wrote = true;
+    }
+
+    summary(&g, &cli.vault.display().to_string(), wrote);
+    ExitCode::SUCCESS
+}
+
+fn write_out(dest: &str, content: &str) -> std::io::Result<()> {
+    if dest == "-" {
+        use std::io::Write;
+        std::io::stdout().write_all(content.as_bytes())?;
+        std::io::stdout().write_all(b"\n")
+    } else {
+        std::fs::write(dest, content)
+    }
+}
+
+/// Human-readable validation summary, printed to stderr (so it never pollutes a piped `-` export).
+fn summary(g: &Graph, vault: &str, wrote: bool) {
+    let count = |k: NodeKind| g.nodes.iter().filter(|n| n.kind == k).count();
+    eprintln!("\nvault: {vault}");
+    eprintln!(
+        "nodes: {} ({} notes, {} tags, {} ghost)",
+        g.nodes.len(),
+        count(NodeKind::Note),
+        count(NodeKind::Tag),
+        count(NodeKind::Ghost),
+    );
+    eprintln!("edges: {}", g.edges.len());
+
+    let mut hubs: Vec<_> = g.nodes.iter().collect();
+    hubs.sort_by(|a, b| b.degree.cmp(&a.degree).then(a.label.cmp(&b.label)));
+    eprintln!("top hubs:");
+    for n in hubs.iter().take(5) {
+        eprintln!("  {:>3}  {}", n.degree, n.label);
+    }
+    let ghosts: Vec<&str> = g
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Ghost)
+        .map(|n| n.label.as_str())
+        .collect();
+    if !ghosts.is_empty() {
+        eprintln!("dangling -> {}", ghosts.join(", "));
+    }
+    if !wrote {
+        eprintln!("(no --export-json/--export-dot given; nothing written)");
+    }
+}
