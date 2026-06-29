@@ -4,11 +4,12 @@ Terminal markdown-graph viewer. Reads a folder of markdown notes, builds the
 wikilink/markdown-link graph, and (eventually) draws it as an interactive
 force-directed graph in the terminal.
 
-## Status: Phase 2 — parse -> graph -> force layout -> export (done)
+## Status: Phase 3 — parse -> layout -> static Braille render (done)
 
-Walks a vault, extracts notes / wikilinks / markdown links / tags, resolves
-links, runs a seeded force-directed layout, and exports the positioned graph.
-No TUI yet (phase 3+).
+Walks a vault, builds and lays out the link graph, then draws it in the
+terminal (ratatui Canvas, Braille marker). `climdg <VAULT>` on a real terminal
+opens the static graph view (`q`/Esc/Ctrl-C to quit); `--export-*` is headless;
+piped/redirected output prints a text summary. No navigation yet (phase 4+).
 
 ```
 climdg <VAULT> [--export-json FILE] [--export-dot FILE]
@@ -41,4 +42,4 @@ cargo test                                  # 11 unit tests (parse + resolve)
 - **Self-links dropped**, parallel links collapse to a weighted edge, frontmatter
   tag/alias lists are flat-string only.
 
-## Next: Phase 3 — static Braille render (ratatui Canvas, aspect correction, status bar).
+## Next: Phase 4 — focus + spatial nav (hjkl nearest-neighbor, highlight, labels).

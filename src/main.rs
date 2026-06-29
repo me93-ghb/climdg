@@ -4,9 +4,11 @@
 mod graph;
 mod layout;
 mod parse;
+mod tui;
 
 use clap::{Parser, ValueEnum};
 use graph::{BuildOpts, Graph, NodeKind};
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -95,23 +97,32 @@ fn main() -> ExitCode {
         },
     );
 
-    let mut wrote = false;
+    // --export-* flags = headless mode. Otherwise open the TUI on a real terminal,
+    // falling back to the text summary when stdout is redirected/piped.
+    let headless = cli.export_json.is_some() || cli.export_dot.is_some();
     if let Some(dest) = &cli.export_json {
         if let Err(e) = write_out(dest, &g.to_json()) {
             eprintln!("error writing JSON: {e}");
             return ExitCode::FAILURE;
         }
-        wrote = true;
     }
     if let Some(dest) = &cli.export_dot {
         if let Err(e) = write_out(dest, &g.to_dot()) {
             eprintln!("error writing DOT: {e}");
             return ExitCode::FAILURE;
         }
-        wrote = true;
     }
 
-    summary(&g, &cli.vault.display().to_string(), wrote);
+    if headless {
+        summary(&g, &cli.vault.display().to_string(), true);
+    } else if std::io::stdout().is_terminal() {
+        if let Err(e) = tui::run(&g, &cli.vault.display().to_string()) {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    } else {
+        summary(&g, &cli.vault.display().to_string(), false);
+    }
     ExitCode::SUCCESS
 }
 
