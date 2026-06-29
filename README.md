@@ -4,12 +4,14 @@ Terminal markdown-graph viewer. Reads a folder of markdown notes, builds the
 wikilink/markdown-link graph, and (eventually) draws it as an interactive
 force-directed graph in the terminal.
 
-## Status: Phase 3 — parse -> layout -> static Braille render (done)
+## Status: Phase 4 — render + focus navigation (done)
 
-Walks a vault, builds and lays out the link graph, then draws it in the
-terminal (ratatui Canvas, Braille marker). `climdg <VAULT>` on a real terminal
-opens the static graph view (`q`/Esc/Ctrl-C to quit); `--export-*` is headless;
-piped/redirected output prints a text summary. No navigation yet (phase 4+).
+Walks a vault, builds and lays out the link graph, draws it in the terminal
+(ratatui Canvas, Braille marker), and lets you move a focus cursor with `hjkl`.
+Focus starts at the most-connected hub; `hjkl` jumps to the nearest node in a
+45° cone. Focus + neighbors are highlighted/labeled, focus-incident edges
+brightened. `--export-*` is headless; piped output prints a text summary.
+No drill-in yet (phase 5+).
 
 ```
 climdg <VAULT> [--export-json FILE] [--export-dot FILE]
@@ -42,4 +44,4 @@ cargo test                                  # 11 unit tests (parse + resolve)
 - **Self-links dropped**, parallel links collapse to a weighted edge, frontmatter
   tag/alias lists are flat-string only.
 
-## Next: Phase 4 — focus + spatial nav (hjkl nearest-neighbor, highlight, labels).
+## Next: Phase 5 — drill in/out (ego-graph re-rooting + focus stack).

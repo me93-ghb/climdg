@@ -1,5 +1,7 @@
-//! Phase 3: static Braille render of the laid-out graph (ratatui Canvas).
-//! No navigation yet — draws the frozen layout and quits on q/Esc/Ctrl-C.
+//! Phase 4: static render + focus and spatial navigation.
+//! One focused node (starts at the most-connected hub); hjkl moves focus to the
+//! nearest node within a 45° cone. Focus + neighbors are highlighted and labeled;
+//! focus-incident edges are brightened, the rest faded. No drill-in yet (phase 5).
 
 use crate::graph::{Graph, Node, NodeKind};
 use ratatui::{
@@ -14,35 +16,120 @@ use ratatui::{
     },
     DefaultTerminal, Frame,
 };
+use std::collections::HashSet;
 
-/// Take over the terminal, draw the graph, and block until the user quits.
+#[derive(Clone, Copy)]
+enum Dir {
+    Left,
+    Down,
+    Up,
+    Right,
+}
+
+impl Dir {
+    /// Unit vector in layout space (y increases upward, matching the Canvas).
+    fn vec(self) -> (f64, f64) {
+        match self {
+            Dir::Left => (-1.0, 0.0),
+            Dir::Right => (1.0, 0.0),
+            Dir::Up => (0.0, 1.0),
+            Dir::Down => (0.0, -1.0),
+        }
+    }
+}
+
+/// Take over the terminal, draw the graph, and run the focus-navigation loop.
 pub fn run(graph: &Graph, vault: &str) -> std::io::Result<()> {
-    let mut terminal = ratatui::init(); // sets raw mode + alt screen + panic-restore hook
+    let mut terminal = ratatui::init(); // raw mode + alt screen + panic-restore hook
     let result = event_loop(&mut terminal, graph, vault);
     ratatui::restore();
     result
 }
 
 fn event_loop(terminal: &mut DefaultTerminal, graph: &Graph, vault: &str) -> std::io::Result<()> {
+    let mut focus = most_connected(graph);
     loop {
-        terminal.draw(|f| ui(f, graph, vault))?;
-        // Static view: only redraw on input; the only inputs that matter are quit + resize.
+        terminal.draw(|f| ui(f, graph, vault, focus))?;
         if let Event::Key(k) = event::read()? {
             let quit = matches!(k.code, KeyCode::Char('q') | KeyCode::Esc)
                 || (k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL));
             if quit {
                 return Ok(());
             }
+            let dir = match k.code {
+                KeyCode::Char('h') | KeyCode::Left => Some(Dir::Left),
+                KeyCode::Char('j') | KeyCode::Down => Some(Dir::Down),
+                KeyCode::Char('k') | KeyCode::Up => Some(Dir::Up),
+                KeyCode::Char('l') | KeyCode::Right => Some(Dir::Right),
+                _ => None,
+            };
+            if let Some(dir) = dir {
+                if let Some(next) = nearest_in_direction(graph, focus, dir) {
+                    focus = next;
+                }
+            }
         }
     }
 }
 
-/// Render one frame: the graph canvas above a one-line status bar.
-/// Public so the headless TestBackend test can drive it without a real terminal.
-pub fn ui(frame: &mut Frame, graph: &Graph, vault: &str) {
+/// Node id of the highest-degree node — the default focus / "home".
+fn most_connected(graph: &Graph) -> usize {
+    graph
+        .nodes
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, n)| n.degree)
+        .map(|(i, _)| i)
+        .unwrap_or(0)
+}
+
+/// Nearest node to `from` lying within a 45° cone around `dir`. None if the cone is empty.
+fn nearest_in_direction(graph: &Graph, from: usize, dir: Dir) -> Option<usize> {
+    let f = graph.nodes.get(from)?;
+    let (dx, dy) = dir.vec();
+    let mut best = None;
+    let mut best_dist = f64::INFINITY;
+    for n in &graph.nodes {
+        if n.id == from {
+            continue;
+        }
+        let (vx, vy) = (n.x - f.x, n.y - f.y);
+        let proj = vx * dx + vy * dy; // forward distance along dir
+        if proj <= 1e-9 {
+            continue; // behind or sideways
+        }
+        let perp = (vx - proj * dx).hypot(vy - proj * dy);
+        if perp > proj {
+            continue; // outside the 45° cone (perp/proj > tan 45° = 1)
+        }
+        let dist = (vx * vx + vy * vy).sqrt();
+        if dist < best_dist {
+            best_dist = dist;
+            best = Some(n.id);
+        }
+    }
+    best
+}
+
+/// Set of node ids adjacent to `focus` (either edge direction).
+fn neighbors_of(graph: &Graph, focus: usize) -> HashSet<usize> {
+    let mut set = HashSet::new();
+    for e in &graph.edges {
+        if e.source == focus {
+            set.insert(e.target);
+        } else if e.target == focus {
+            set.insert(e.source);
+        }
+    }
+    set
+}
+
+/// Render one frame. Public so the headless TestBackend test can drive it.
+pub fn ui(frame: &mut Frame, graph: &Graph, vault: &str, focus: usize) {
     let [main, status] =
         Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(frame.area());
 
+    let neighbors = neighbors_of(graph, focus);
     let (xh, yh) = bounds(main);
     let canvas = Canvas::default()
         .marker(Marker::Braille)
@@ -50,6 +137,7 @@ pub fn ui(frame: &mut Frame, graph: &Graph, vault: &str) {
         .y_bounds([-yh, yh])
         .paint(|ctx| {
             for e in &graph.edges {
+                let touches = e.source == focus || e.target == focus;
                 let a = &graph.nodes[e.source];
                 let b = &graph.nodes[e.target];
                 ctx.draw(&CanvasLine {
@@ -57,33 +145,42 @@ pub fn ui(frame: &mut Frame, graph: &Graph, vault: &str) {
                     y1: a.y,
                     x2: b.x,
                     y2: b.y,
-                    color: Color::Indexed(238),
+                    color: if touches { Color::Indexed(178) } else { Color::Indexed(237) },
                 });
             }
-            ctx.layer(); // nodes paint over edges
+            ctx.layer(); // nodes over edges
             for n in &graph.nodes {
-                let color = match n.kind {
-                    NodeKind::Note => Color::Cyan,
-                    NodeKind::Tag => Color::Magenta,
-                    NodeKind::Ghost => Color::DarkGray,
+                let (color, r) = if n.id == focus {
+                    (Color::White, radius(n.degree) + 0.02)
+                } else if neighbors.contains(&n.id) {
+                    (Color::LightYellow, radius(n.degree))
+                } else {
+                    let base = match n.kind {
+                        NodeKind::Note => Color::Cyan,
+                        NodeKind::Tag => Color::Magenta,
+                        NodeKind::Ghost => Color::DarkGray,
+                    };
+                    (base, radius(n.degree))
                 };
-                ctx.draw(&Circle { x: n.x, y: n.y, radius: radius(n.degree), color });
+                ctx.draw(&Circle { x: n.x, y: n.y, radius: r, color });
             }
-            ctx.layer(); // labels paint over nodes
-            for n in label_set(graph) {
+            ctx.layer(); // labels over nodes
+            for (n, color) in label_set(graph, focus, &neighbors) {
                 ctx.print(
                     n.x,
                     n.y + radius(n.degree) + 0.03,
-                    Line::from(n.label.clone()).fg(Color::Gray),
+                    Line::from(n.label.clone()).fg(color),
                 );
             }
         });
     frame.render_widget(canvas, main);
 
+    let focus_label = graph.nodes.get(focus).map(|n| n.label.as_str()).unwrap_or("—");
     let notes = graph.nodes.iter().filter(|n| n.kind == NodeKind::Note).count();
     let bar = format!(
-        " climdg · {} · {} nodes / {} edges ({} notes) · static view · q quit ",
+        " NORMAL · {} · focus: {} · {} nodes / {} edges ({} notes) · hjkl move · q quit ",
         vault,
+        focus_label,
         graph.nodes.len(),
         graph.edges.len(),
         notes,
@@ -95,11 +192,32 @@ pub fn ui(frame: &mut Frame, graph: &Graph, vault: &str) {
     );
 }
 
+/// Labels to draw: the focus (white) plus its nearest neighbors (yellow).
+/// Capped so a high-degree hub doesn't bury the canvas in overlapping text.
+fn label_set<'a>(graph: &'a Graph, focus: usize, neighbors: &HashSet<usize>) -> Vec<(&'a Node, Color)> {
+    let mut out = Vec::new();
+    let Some(f) = graph.nodes.get(focus) else {
+        return out;
+    };
+    out.push((f, Color::White));
+
+    let mut near: Vec<&Node> = neighbors.iter().filter_map(|&i| graph.nodes.get(i)).collect();
+    // cap at 12 nearest neighbor labels; raise if hubs need fuller labeling.
+    near.sort_by(|a, b| {
+        let da = (a.x - f.x).hypot(a.y - f.y);
+        let db = (b.x - f.x).hypot(b.y - f.y);
+        da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    near.truncate(12);
+    out.extend(near.into_iter().map(|n| (n, Color::LightYellow)));
+    out
+}
+
 /// Symmetric half-extents that keep a unit circle visually round.
-/// Braille gives 2×4 dots per cell and a cell is ~1:2 (w:h), so dots are ~square;
-/// we widen the longer screen axis's data range to match the dot aspect.
+/// Braille gives 2×4 dots per cell and a cell is ~1:2 (w:h), so dots are ~square.
+/// assumes a 1:2 cell — phase 8 queries the terminal (CSI 16 t) or takes --cell-aspect.
 fn bounds(area: Rect) -> (f64, f64) {
-    const R: f64 = 1.15; // layout is normalized to max extent 1; a little margin
+    const R: f64 = 1.15; // layout normalized to max extent 1, plus margin
     let dot_w = area.width.max(1) as f64 * 2.0;
     let dot_h = area.height.max(1) as f64 * 4.0;
     let aspect = dot_w / dot_h;
@@ -115,15 +233,6 @@ fn radius(degree: usize) -> f64 {
     0.02 + 0.013 * (degree as f64).sqrt()
 }
 
-/// Which nodes get a text label: the top hubs plus every ghost (there are few).
-fn label_set(graph: &Graph) -> Vec<&Node> {
-    let mut notes: Vec<&Node> = graph.nodes.iter().filter(|n| n.kind == NodeKind::Note).collect();
-    notes.sort_by(|a, b| b.degree.cmp(&a.degree));
-    notes.truncate(6);
-    notes.extend(graph.nodes.iter().filter(|n| n.kind == NodeKind::Ghost));
-    notes
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,26 +241,60 @@ mod tests {
     use crate::parse::{ParsedFile, RawLink};
     use ratatui::{backend::TestBackend, Terminal};
 
-    #[test]
-    fn renders_without_panic_and_draws_graph() {
-        let files = vec!["A.md".into(), "B.md".into(), "C.md".into()];
+    fn star() -> Graph {
+        // hub A linked from B, C, D
+        let files = vec!["A.md".into(), "B.md".into(), "C.md".into(), "D.md".into()];
         let link = |t: &str| ParsedFile {
             wikilinks: vec![RawLink { target: t.into(), embed: false }],
             ..Default::default()
         };
-        let parsed = vec![ParsedFile::default(), link("A"), link("A")];
-        let mut g = build(&files, &parsed, &BuildOpts { tags_as_nodes: false, ghost: true, embeds: false });
+        let parsed = vec![ParsedFile::default(), link("A"), link("A"), link("A")];
+        build(&files, &parsed, &BuildOpts { tags_as_nodes: false, ghost: false, embeds: false })
+    }
+
+    #[test]
+    fn focus_starts_at_hub() {
+        let g = star();
+        // A (id 0) is linked by B, C, D => highest degree
+        assert_eq!(most_connected(&g), 0);
+    }
+
+    #[test]
+    fn cone_picks_nearest_in_that_direction() {
+        // hand-place 4 nodes around a center node 0
+        let mut g = star();
+        let pos = [(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0)];
+        for (n, (x, y)) in g.nodes.iter_mut().zip(pos) {
+            n.x = x;
+            n.y = y;
+        }
+        assert_eq!(nearest_in_direction(&g, 0, Dir::Right), Some(1));
+        assert_eq!(nearest_in_direction(&g, 0, Dir::Left), Some(2));
+        assert_eq!(nearest_in_direction(&g, 0, Dir::Up), Some(3));
+        assert_eq!(nearest_in_direction(&g, 0, Dir::Down), None); // nothing below
+    }
+
+    #[test]
+    fn neighbors_are_adjacent_only() {
+        let g = star();
+        let nb = neighbors_of(&g, 0);
+        assert_eq!(nb.len(), 3); // B, C, D
+        assert!(!nb.contains(&0));
+    }
+
+    #[test]
+    fn renders_with_focus_without_panic() {
+        let mut g = star();
         layout(&mut g, &LayoutParams::default());
-
+        let focus = most_connected(&g);
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| ui(f, &g, "test-vault")).unwrap();
-
+        term.draw(|f| ui(f, &g, "test-vault", focus)).unwrap();
         let content: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
-        assert!(content.contains("climdg"), "status bar should render the app name");
-        assert!(content.contains("3 nodes"), "status bar should report node count");
+        assert!(content.contains("NORMAL"), "status bar should show the mode");
+        assert!(content.contains("focus:"), "status bar should show focus");
         assert!(
             content.chars().any(|c| ('\u{2800}'..='\u{28FF}').contains(&c)),
-            "expected braille glyphs from drawn nodes/edges"
+            "expected braille glyphs"
         );
     }
 }
