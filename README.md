@@ -4,14 +4,17 @@ Terminal markdown-graph viewer. Reads a folder of markdown notes, builds the
 wikilink/markdown-link graph, and (eventually) draws it as an interactive
 force-directed graph in the terminal.
 
-## Status: Phase 5 — render + focus nav + drill in/out (done)
+## Status: Phase 6 — render + nav + drill + preview/$EDITOR (done)
 
 Walks a vault, lays out the link graph, draws it (ratatui Canvas, Braille),
-moves a focus cursor with `hjkl`, and drills into a node's ego-graph with
-`o`/`Enter` (`Esc`/`O`/`Backspace` to pop back out). Drilling cuts the focused
-node + its N-hop neighborhood (`--ego-hops`, default 1) from the master graph
-and re-lays it out; a focus stack tracks depth. `--export-*` is headless;
-piped output prints a text summary.
+moves a focus cursor with `hjkl`, drills into a node's ego-graph with `o`/`Enter`
+(`Esc`/`O`/`Backspace` out), previews the focused note with `Space` (a scrollable
+side pane; `j`/`k`/Ctrl-d/u scroll, `Space`/`Esc` close), and opens it in
+`$VISUAL`/`$EDITOR` (fallback `vi`) with `e`. `--export-*` is headless; piped
+output prints a text summary.
+
+Keys: `hjkl` move · `o`/`Enter` drill in · `Esc`/`O`/`Backspace` drill out ·
+`Space` preview · `e` edit · `q`/`Ctrl-C` quit.
 
 ```
 climdg <VAULT> [--export-json FILE] [--export-dot FILE]
@@ -44,4 +47,4 @@ cargo test                                  # 11 unit tests (parse + resolve)
 - **Self-links dropped**, parallel links collapse to a weighted edge, frontmatter
   tag/alias lists are flat-string only.
 
-## Next: Phase 6 — preview pane + open in $EDITOR.
+## Next: Phase 7 — fuzzy search over node labels (`/`, `n`/`N`).

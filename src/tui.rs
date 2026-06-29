@@ -6,18 +6,25 @@
 use crate::graph::{Edge, Graph, Node, NodeKind};
 use crate::layout::{layout, LayoutParams};
 use ratatui::{
-    crossterm::event::{self, Event, KeyCode, KeyModifiers},
+    crossterm::{
+        event::{self, Event, KeyCode, KeyModifiers},
+        execute,
+        terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+    },
     layout::{Constraint, Layout, Rect},
     style::{Color, Style, Stylize},
     symbols::Marker,
     text::Line,
     widgets::{
         canvas::{Canvas, Circle, Line as CanvasLine},
-        Paragraph,
+        Block, Paragraph, Wrap,
     },
     DefaultTerminal, Frame,
 };
 use std::collections::{HashMap, HashSet};
+use std::io;
+use std::path::Path;
+use std::process::Command;
 
 #[derive(Clone, Copy)]
 enum Dir {
@@ -47,9 +54,23 @@ struct View {
     to_master: Vec<usize>,
 }
 
+/// The focused note's content, shown in the preview pane. Some => Preview mode.
+struct Preview {
+    title: String,
+    body: String,
+    lines: u16,
+    scroll: u16,
+}
+
+impl Preview {
+    fn max_scroll(&self) -> u16 {
+        self.lines.saturating_sub(1)
+    }
+}
+
 /// Take over the terminal, draw the graph, and run the navigation loop.
 /// `master` is the whole-vault graph; ego views are always cut from it.
-pub fn run(master: &Graph, vault: &str, ego_hops: usize, seed: u64) -> std::io::Result<()> {
+pub fn run(master: &Graph, vault: &Path, ego_hops: usize, seed: u64) -> io::Result<()> {
     let mut terminal = ratatui::init(); // raw mode + alt screen + panic-restore hook
     let result = event_loop(&mut terminal, master, vault, ego_hops, seed);
     ratatui::restore();
@@ -59,43 +80,72 @@ pub fn run(master: &Graph, vault: &str, ego_hops: usize, seed: u64) -> std::io::
 fn event_loop(
     terminal: &mut DefaultTerminal,
     master: &Graph,
-    vault: &str,
+    vault: &Path,
     ego_hops: usize,
     seed: u64,
-) -> std::io::Result<()> {
+) -> io::Result<()> {
+    let vault_display = vault.display().to_string();
     let mut stack: Vec<View> = vec![root_view(master)];
+    let mut preview: Option<Preview> = None; // Some => Preview mode
     loop {
         {
             let v = stack.last().expect("stack is never empty");
-            terminal.draw(|f| ui(f, &v.graph, vault, v.focus, stack.len()))?;
+            terminal.draw(|f| ui(f, &v.graph, &vault_display, v.focus, stack.len(), preview.as_ref()))?;
         }
         let Event::Key(k) = event::read()? else {
             continue;
         };
-        if matches!(k.code, KeyCode::Char('q'))
-            || (k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL))
-        {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+
+        // global: quit and edit work in either mode
+        if matches!(k.code, KeyCode::Char('q')) || (k.code == KeyCode::Char('c') && ctrl) {
             return Ok(());
         }
-        match k.code {
-            KeyCode::Char('h') | KeyCode::Left => move_focus(&mut stack, Dir::Left),
-            KeyCode::Char('j') | KeyCode::Down => move_focus(&mut stack, Dir::Down),
-            KeyCode::Char('k') | KeyCode::Up => move_focus(&mut stack, Dir::Up),
-            KeyCode::Char('l') | KeyCode::Right => move_focus(&mut stack, Dir::Right),
-            KeyCode::Enter | KeyCode::Char('o') => {
-                let v = stack.last().expect("stack is never empty");
-                let center = v.to_master[v.focus];
-                stack.push(ego_view(master, center, ego_hops, seed));
-            }
-            // drill out: pop back to the broader view (root "out" is a no-op)
-            KeyCode::Esc | KeyCode::Char('O') | KeyCode::Backspace => {
-                if stack.len() > 1 {
-                    stack.pop();
+        if k.code == KeyCode::Char('e') {
+            let rel = current_node(&stack).path.clone();
+            if let Some(rel) = rel {
+                edit_file(terminal, vault, &rel)?;
+                if preview.is_some() {
+                    preview = Some(load_preview(vault, current_node(&stack)));
                 }
             }
-            _ => {}
+            continue;
+        }
+
+        match preview.as_mut() {
+            Some(p) => match k.code {
+                KeyCode::Char(' ') | KeyCode::Esc => preview = None,
+                KeyCode::Char('j') | KeyCode::Down => p.scroll = (p.scroll + 1).min(p.max_scroll()),
+                KeyCode::Char('k') | KeyCode::Up => p.scroll = p.scroll.saturating_sub(1),
+                KeyCode::Char('d') if ctrl => p.scroll = (p.scroll + 10).min(p.max_scroll()),
+                KeyCode::Char('u') if ctrl => p.scroll = p.scroll.saturating_sub(10),
+                _ => {}
+            },
+            None => match k.code {
+                KeyCode::Char('h') | KeyCode::Left => move_focus(&mut stack, Dir::Left),
+                KeyCode::Char('j') | KeyCode::Down => move_focus(&mut stack, Dir::Down),
+                KeyCode::Char('k') | KeyCode::Up => move_focus(&mut stack, Dir::Up),
+                KeyCode::Char('l') | KeyCode::Right => move_focus(&mut stack, Dir::Right),
+                KeyCode::Char(' ') => preview = Some(load_preview(vault, current_node(&stack))),
+                KeyCode::Enter | KeyCode::Char('o') => {
+                    let v = stack.last().expect("stack is never empty");
+                    stack.push(ego_view(master, v.to_master[v.focus], ego_hops, seed));
+                }
+                // drill out: pop back to the broader view (root "out" is a no-op)
+                KeyCode::Char('O') | KeyCode::Backspace => {
+                    if stack.len() > 1 {
+                        stack.pop();
+                    }
+                }
+                _ => {}
+            },
         }
     }
+}
+
+fn current_node<'a>(stack: &'a [View]) -> &'a Node {
+    let v = stack.last().expect("stack is never empty");
+    &v.graph.nodes[v.focus]
 }
 
 fn move_focus(stack: &mut [View], dir: Dir) {
@@ -103,6 +153,43 @@ fn move_focus(stack: &mut [View], dir: Dir) {
     if let Some(next) = nearest_in_direction(&v.graph, v.focus, dir) {
         v.focus = next;
     }
+}
+
+/// Read the focused note's content into a Preview. Non-file nodes get a placeholder.
+fn load_preview(vault: &Path, node: &Node) -> Preview {
+    let body = match (&node.path, node.kind) {
+        (Some(rel), _) => std::fs::read_to_string(vault.join(rel))
+            .unwrap_or_else(|e| format!("(could not read {rel}: {e})")),
+        (None, NodeKind::Ghost) => "(dangling link — no file to preview)".to_string(),
+        (None, NodeKind::Tag) => "(tag node — no file)".to_string(),
+        (None, _) => String::new(),
+    };
+    Preview {
+        title: node.label.clone(),
+        lines: body.lines().count() as u16,
+        body,
+        scroll: 0,
+    }
+}
+
+/// Suspend the TUI, open `rel` in $VISUAL/$EDITOR (fallback `vi`), then resume.
+fn edit_file(terminal: &mut DefaultTerminal, vault: &Path, rel: &str) -> io::Result<()> {
+    let editor = std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .unwrap_or_else(|_| "vi".to_string());
+    // split on whitespace (handles "code -w"); no shell-quoting/globbing.
+    let mut parts = editor.split_whitespace();
+    let Some(prog) = parts.next() else {
+        return Ok(());
+    };
+    let args: Vec<&str> = parts.collect();
+
+    disable_raw_mode()?;
+    execute!(io::stdout(), LeaveAlternateScreen)?;
+    let _ = Command::new(prog).args(&args).arg(vault.join(rel)).status();
+    enable_raw_mode()?;
+    execute!(io::stdout(), EnterAlternateScreen)?;
+    terminal.clear()
 }
 
 /// Whole-vault root view: the master graph as-is, focus at the hub.
@@ -230,14 +317,35 @@ fn neighbors_of(graph: &Graph, focus: usize) -> HashSet<usize> {
     set
 }
 
-/// Render one frame. Public so the headless TestBackend test can drive it.
-/// `depth` is the drill-stack depth (1 = whole vault).
-pub fn ui(frame: &mut Frame, graph: &Graph, vault: &str, focus: usize, depth: usize) {
+/// Render one frame (the in-module tests drive this directly via TestBackend).
+/// `depth` is the drill-stack depth (1 = whole vault); `preview` Some => pane open.
+fn ui(
+    frame: &mut Frame,
+    graph: &Graph,
+    vault: &str,
+    focus: usize,
+    depth: usize,
+    preview: Option<&Preview>,
+) {
     let [main, status] =
         Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(frame.area());
 
+    // Preview open => graph shares the row with a right-hand pane.
+    let graph_area = if let Some(p) = preview {
+        let [left, pane] =
+            Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(main);
+        let block = Block::bordered().title(format!(" {} ", p.title));
+        frame.render_widget(
+            Paragraph::new(p.body.clone()).block(block).wrap(Wrap { trim: false }).scroll((p.scroll, 0)),
+            pane,
+        );
+        left
+    } else {
+        main
+    };
+
     let neighbors = neighbors_of(graph, focus);
-    let (xh, yh) = bounds(main);
+    let (xh, yh) = bounds(graph_area);
     let canvas = Canvas::default()
         .marker(Marker::Braille)
         .x_bounds([-xh, xh])
@@ -280,22 +388,25 @@ pub fn ui(frame: &mut Frame, graph: &Graph, vault: &str, focus: usize, depth: us
                 );
             }
         });
-    frame.render_widget(canvas, main);
+    frame.render_widget(canvas, graph_area);
 
     let focus_label = graph.nodes.get(focus).map(|n| n.label.as_str()).unwrap_or("—");
-    let scope = if depth > 1 {
-        format!("ego·{focus_label} (depth {depth})")
+    let bar = if preview.is_some() {
+        format!(
+            " PREVIEW · {} · {} · j/k scroll · Space close · e edit · q quit ",
+            vault, focus_label,
+        )
     } else {
-        "whole vault".to_string()
+        let scope = if depth > 1 {
+            format!("ego·{focus_label} (depth {depth})")
+        } else {
+            "whole vault".to_string()
+        };
+        format!(
+            " NORMAL · {} · {} · focus: {} · {}n/{}e · hjkl move · o drill · Esc out · Space preview · e edit · q quit ",
+            vault, scope, focus_label, graph.nodes.len(), graph.edges.len(),
+        )
     };
-    let bar = format!(
-        " NORMAL · {} · {} · focus: {} · {} nodes/{} edges · hjkl move · o drill · Esc out · q quit ",
-        vault,
-        scope,
-        focus_label,
-        graph.nodes.len(),
-        graph.edges.len(),
-    );
     // fixed colors; honor NO_COLOR / <256-color degrade in phase 8 (polish).
     frame.render_widget(
         Paragraph::new(bar).style(Style::new().bg(Color::Indexed(236)).fg(Color::White)),
@@ -399,7 +510,7 @@ mod tests {
         layout(&mut g, &LayoutParams::default());
         let focus = most_connected(&g);
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| ui(f, &g, "test-vault", focus, 1)).unwrap();
+        term.draw(|f| ui(f, &g, "test-vault", focus, 1, None)).unwrap();
         let content: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
         assert!(content.contains("NORMAL"), "status bar should show the mode");
         assert!(content.contains("focus:"), "status bar should show focus");
@@ -407,6 +518,41 @@ mod tests {
             content.chars().any(|c| ('\u{2800}'..='\u{28FF}').contains(&c)),
             "expected braille glyphs"
         );
+    }
+
+    #[test]
+    fn preview_pane_renders_content_and_mode() {
+        let mut g = star();
+        layout(&mut g, &LayoutParams::default());
+        let preview = Preview {
+            title: "A".to_string(),
+            body: "salt is a flavor amplifier\nand a preservative".to_string(),
+            lines: 2,
+            scroll: 0,
+        };
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| ui(f, &g, "test-vault", 0, 1, Some(&preview))).unwrap();
+        let content: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(content.contains("PREVIEW"), "status bar should show preview mode");
+        assert!(content.contains("amplifier"), "pane should show the note body");
+    }
+
+    #[test]
+    fn dangling_node_preview_is_a_placeholder() {
+        let p = load_preview(
+            Path::new("/nonexistent"),
+            &Node {
+                id: 0,
+                kind: NodeKind::Ghost,
+                label: "Ghost".into(),
+                path: None,
+                degree: 0,
+                x: 0.0,
+                y: 0.0,
+            },
+        );
+        assert!(p.body.contains("dangling"), "ghost preview should explain there is no file");
+        assert_eq!(p.max_scroll(), 0);
     }
 
     #[test]

@@ -120,7 +120,7 @@ fn main() -> ExitCode {
     if headless {
         summary(&g, &cli.vault.display().to_string(), true);
     } else if std::io::stdout().is_terminal() {
-        if let Err(e) = tui::run(&g, &cli.vault.display().to_string(), cli.ego_hops, cli.seed) {
+        if let Err(e) = tui::run(&g, &cli.vault, cli.ego_hops, cli.seed) {
             eprintln!("error: {e}");
             return ExitCode::FAILURE;
         }
