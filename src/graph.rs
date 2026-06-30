@@ -56,7 +56,7 @@ pub struct BuildOpts {
 /// strip-ext exact path -> unique basename -> case-insensitive basename.
 struct Resolver<'a> {
     rel_set: HashMap<&'a str, ()>,
-    by_base: HashMap<String, Vec<&'a str>>,    // basename(no ext) -> paths
+    by_base: HashMap<String, Vec<&'a str>>, // basename(no ext) -> paths
     by_base_ci: HashMap<String, Vec<&'a str>>, // lowercased basename -> paths
 }
 
@@ -69,7 +69,10 @@ impl<'a> Resolver<'a> {
             rel_set.insert(f.as_str(), ());
             let base = basename_no_ext(f);
             by_base.entry(base.clone()).or_default().push(f.as_str());
-            by_base_ci.entry(base.to_lowercase()).or_default().push(f.as_str());
+            by_base_ci
+                .entry(base.to_lowercase())
+                .or_default()
+                .push(f.as_str());
         }
         for v in by_base.values_mut() {
             v.sort();
@@ -77,7 +80,11 @@ impl<'a> Resolver<'a> {
         for v in by_base_ci.values_mut() {
             v.sort();
         }
-        Resolver { rel_set, by_base, by_base_ci }
+        Resolver {
+            rel_set,
+            by_base,
+            by_base_ci,
+        }
     }
 
     fn resolve(&self, target: &str) -> Option<String> {
@@ -118,7 +125,9 @@ pub fn build(files: &[String], parsed: &[ParsedFile], opts: &BuildOpts) -> Graph
             kind: NodeKind::Note,
             label: basename_no_ext(f),
             path: Some(f.clone()),
-            degree: 0, x: 0.0, y: 0.0,
+            degree: 0,
+            x: 0.0,
+            y: 0.0,
         });
     }
 
@@ -127,13 +136,14 @@ pub fn build(files: &[String], parsed: &[ParsedFile], opts: &BuildOpts) -> Graph
     // (source,target) -> (kind, weight); parallel links collapse to one weighted edge.
     let mut acc: HashMap<(usize, usize), (EdgeKind, f32)> = HashMap::new();
 
-    let add_edge = |acc: &mut HashMap<(usize, usize), (EdgeKind, f32)>, s: usize, d: usize, k: EdgeKind| {
-        if s == d {
-            return; // drop self-links; flip this if a vault wants them shown.
-        }
-        let e = acc.entry((s, d)).or_insert((k, 0.0));
-        e.1 += 1.0;
-    };
+    let add_edge =
+        |acc: &mut HashMap<(usize, usize), (EdgeKind, f32)>, s: usize, d: usize, k: EdgeKind| {
+            if s == d {
+                return; // drop self-links; flip this if a vault wants them shown.
+            }
+            let e = acc.entry((s, d)).or_insert((k, 0.0));
+            e.1 += 1.0;
+        };
 
     for (f, pf) in files.iter().zip(parsed) {
         let src = id_of_path[f.as_str()];
@@ -142,7 +152,11 @@ pub fn build(files: &[String], parsed: &[ParsedFile], opts: &BuildOpts) -> Graph
             if link.embed && !opts.embeds {
                 continue;
             }
-            let kind = if link.embed { EdgeKind::Embed } else { EdgeKind::Link };
+            let kind = if link.embed {
+                EdgeKind::Embed
+            } else {
+                EdgeKind::Link
+            };
             match resolver.resolve(&link.target) {
                 Some(dst_path) => {
                     let dst = id_of_path[dst_path.as_str()];
@@ -157,7 +171,9 @@ pub fn build(files: &[String], parsed: &[ParsedFile], opts: &BuildOpts) -> Graph
                             kind: NodeKind::Ghost,
                             label: name.clone(),
                             path: None,
-                            degree: 0, x: 0.0, y: 0.0,
+                            degree: 0,
+                            x: 0.0,
+                            y: 0.0,
                         });
                         id
                     });
@@ -180,7 +196,9 @@ pub fn build(files: &[String], parsed: &[ParsedFile], opts: &BuildOpts) -> Graph
                         kind: NodeKind::Ghost,
                         label: name.clone(),
                         path: None,
-                        degree: 0, x: 0.0, y: 0.0,
+                        degree: 0,
+                        x: 0.0,
+                        y: 0.0,
                     });
                     id
                 });
@@ -197,7 +215,9 @@ pub fn build(files: &[String], parsed: &[ParsedFile], opts: &BuildOpts) -> Graph
                         kind: NodeKind::Tag,
                         label: format!("#{tag}"),
                         path: None,
-                        degree: 0, x: 0.0, y: 0.0,
+                        degree: 0,
+                        x: 0.0,
+                        y: 0.0,
                     });
                     id
                 });
@@ -209,7 +229,12 @@ pub fn build(files: &[String], parsed: &[ParsedFile], opts: &BuildOpts) -> Graph
     // materialize edges, sorted for determinism, and tally degree (in+out).
     let mut edges: Vec<Edge> = acc
         .into_iter()
-        .map(|((source, target), (kind, weight))| Edge { source, target, weight, kind })
+        .map(|((source, target), (kind, weight))| Edge {
+            source,
+            target,
+            weight,
+            kind,
+        })
         .collect();
     edges.sort_by_key(|e| (e.source, e.target));
     for e in &edges {
@@ -303,7 +328,12 @@ mod tests {
     fn resolves_all_three_link_styles_to_one_node() {
         let f = files();
         let r = Resolver::new(&f);
-        for t in ["Salt", "Ingredients/Salt", "Ingredients/Salt.md", "Salt#types"] {
+        for t in [
+            "Salt",
+            "Ingredients/Salt",
+            "Ingredients/Salt.md",
+            "Salt#types",
+        ] {
             assert_eq!(r.resolve(t).as_deref(), Some("Ingredients/Salt.md"), "{t}");
         }
     }
@@ -312,7 +342,10 @@ mod tests {
     fn alias_target_resolves() {
         let f = files();
         let r = Resolver::new(&f);
-        assert_eq!(r.resolve("Making Stock|stock").as_deref(), Some("Techniques/Making Stock.md"));
+        assert_eq!(
+            r.resolve("Making Stock|stock").as_deref(),
+            Some("Techniques/Making Stock.md")
+        );
     }
 
     #[test]
@@ -327,16 +360,34 @@ mod tests {
         let files = vec!["A.md".to_string(), "B.md".to_string()];
         let parsed = vec![
             ParsedFile {
-                wikilinks: vec![crate::parse::RawLink { target: "Ghost".into(), embed: false }],
+                wikilinks: vec![crate::parse::RawLink {
+                    target: "Ghost".into(),
+                    embed: false,
+                }],
                 ..Default::default()
             },
             ParsedFile {
-                wikilinks: vec![crate::parse::RawLink { target: "Ghost".into(), embed: false }],
+                wikilinks: vec![crate::parse::RawLink {
+                    target: "Ghost".into(),
+                    embed: false,
+                }],
                 ..Default::default()
             },
         ];
-        let g = build(&files, &parsed, &BuildOpts { tags_as_nodes: false, ghost: true, embeds: false });
-        let ghosts: Vec<_> = g.nodes.iter().filter(|n| n.kind == NodeKind::Ghost).collect();
+        let g = build(
+            &files,
+            &parsed,
+            &BuildOpts {
+                tags_as_nodes: false,
+                ghost: true,
+                embeds: false,
+            },
+        );
+        let ghosts: Vec<_> = g
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Ghost)
+            .collect();
         assert_eq!(ghosts.len(), 1, "two links to same name => one ghost");
         assert_eq!(ghosts[0].degree, 2);
         assert_eq!(g.edges.len(), 2);
@@ -345,16 +396,28 @@ mod tests {
     #[test]
     fn parallel_links_collapse_to_weight() {
         let files = vec!["A.md".to_string(), "B.md".to_string()];
-        let parsed = vec![
-            ParsedFile {
-                wikilinks: vec![
-                    crate::parse::RawLink { target: "B".into(), embed: false },
-                    crate::parse::RawLink { target: "B".into(), embed: false },
-                ],
-                ..Default::default()
+        let parsed = vec![ParsedFile {
+            wikilinks: vec![
+                crate::parse::RawLink {
+                    target: "B".into(),
+                    embed: false,
+                },
+                crate::parse::RawLink {
+                    target: "B".into(),
+                    embed: false,
+                },
+            ],
+            ..Default::default()
+        }];
+        let g = build(
+            &files,
+            &parsed,
+            &BuildOpts {
+                tags_as_nodes: false,
+                ghost: true,
+                embeds: false,
             },
-        ];
-        let g = build(&files, &parsed, &BuildOpts { tags_as_nodes: false, ghost: true, embeds: false });
+        );
         assert_eq!(g.edges.len(), 1);
         assert_eq!(g.edges[0].weight, 2.0);
     }
@@ -363,10 +426,21 @@ mod tests {
     fn self_links_dropped() {
         let files = vec!["A.md".to_string()];
         let parsed = vec![ParsedFile {
-            wikilinks: vec![crate::parse::RawLink { target: "A".into(), embed: false }],
+            wikilinks: vec![crate::parse::RawLink {
+                target: "A".into(),
+                embed: false,
+            }],
             ..Default::default()
         }];
-        let g = build(&files, &parsed, &BuildOpts { tags_as_nodes: false, ghost: true, embeds: false });
+        let g = build(
+            &files,
+            &parsed,
+            &BuildOpts {
+                tags_as_nodes: false,
+                ghost: true,
+                embeds: false,
+            },
+        );
         assert_eq!(g.edges.len(), 0);
     }
 }

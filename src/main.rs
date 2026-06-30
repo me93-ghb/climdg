@@ -26,7 +26,11 @@ enum ColorMode {
 }
 
 #[derive(Parser)]
-#[command(name = "climdg", version, about = "Parse a markdown vault into a graph and export it")]
+#[command(
+    name = "climdg",
+    version,
+    about = "Parse a markdown vault into a graph and export it"
+)]
 struct Cli {
     /// Path to the vault (a folder of markdown files)
     vault: PathBuf,
@@ -84,13 +88,19 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
 
     if !cli.vault.is_dir() {
-        eprintln!("error: vault path is not a directory: {}", cli.vault.display());
+        eprintln!(
+            "error: vault path is not a directory: {}",
+            cli.vault.display()
+        );
         return ExitCode::FAILURE;
     }
 
     let files = parse::discover(&cli.vault, &cli.ext, &cli.exclude);
     if files.is_empty() {
-        eprintln!("warning: no markdown files found under {}", cli.vault.display());
+        eprintln!(
+            "warning: no markdown files found under {}",
+            cli.vault.display()
+        );
     }
 
     let mut parsed = Vec::with_capacity(files.len());
@@ -139,7 +149,7 @@ fn main() -> ExitCode {
             ColorMode::Always => true,
             ColorMode::Never => false,
             // NO_COLOR (set and non-empty) disables color per no-color.org
-            ColorMode::Auto => std::env::var_os("NO_COLOR").map_or(true, |v| v.is_empty()),
+            ColorMode::Auto => std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()),
         };
         let opts = tui::ViewerOpts {
             ego_hops: cli.ego_hops,

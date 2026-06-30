@@ -80,7 +80,7 @@ enum Mode {
 pub struct ViewerOpts {
     pub ego_hops: usize,
     pub seed: u64,
-    pub colors: bool,           // false => NO_COLOR / --color never: monochrome
+    pub colors: bool,             // false => NO_COLOR / --color never: monochrome
     pub cell_aspect: Option<f64>, // None => auto-detect, fall back to 2.0
 }
 
@@ -130,7 +130,17 @@ fn event_loop(
         {
             let v = stack.last().expect("stack is never empty");
             terminal.draw(|f| {
-                ui(f, &v.graph, &vault_display, v.focus, stack.len(), &mode, matches.len(), opts.colors, cell_aspect)
+                ui(
+                    f,
+                    &v.graph,
+                    &vault_display,
+                    v.focus,
+                    stack.len(),
+                    &mode,
+                    matches.len(),
+                    opts.colors,
+                    cell_aspect,
+                )
             })?;
         }
         let Event::Key(k) = event::read()? else {
@@ -162,7 +172,12 @@ fn event_loop(
                 }
                 KeyCode::Enter | KeyCode::Char('o') => {
                     let v = stack.last().expect("stack is never empty");
-                    stack.push(ego_view(master, v.to_master[v.focus], opts.ego_hops, opts.seed));
+                    stack.push(ego_view(
+                        master,
+                        v.to_master[v.focus],
+                        opts.ego_hops,
+                        opts.seed,
+                    ));
                     matches.clear(); // indices no longer valid in the new view
                 }
                 KeyCode::Char('O') | KeyCode::Backspace => {
@@ -295,7 +310,7 @@ fn fuzzy_score(query: &str, label: &str) -> Option<i32> {
     (qi == q.len()).then(|| score - l.len() as i32 / 4)
 }
 
-fn current_node<'a>(stack: &'a [View]) -> &'a Node {
+fn current_node(stack: &[View]) -> &Node {
     let v = stack.last().expect("stack is never empty");
     &v.graph.nodes[v.focus]
 }
@@ -324,11 +339,12 @@ fn load_preview(vault: &Path, node: &Node) -> Preview {
     }
 }
 
-/// Suspend the TUI, open `rel` in $VISUAL/$EDITOR (fallback `vi`), then resume.
+/// Suspend the TUI, open `rel` in $VISUAL/$EDITOR (OS default fallback), then resume.
 fn edit_file(terminal: &mut DefaultTerminal, vault: &Path, rel: &str) -> io::Result<()> {
+    let fallback = if cfg!(windows) { "notepad" } else { "vi" };
     let editor = std::env::var("VISUAL")
         .or_else(|_| std::env::var("EDITOR"))
-        .unwrap_or_else(|_| "vi".to_string());
+        .unwrap_or_else(|_| fallback.to_string());
     // split on whitespace (handles "code -w"); no shell-quoting/globbing.
     let mut parts = editor.split_whitespace();
     let Some(prog) = parts.next() else {
@@ -394,7 +410,12 @@ fn ego_view(master: &Graph, center: usize, hops: usize, seed: u64) -> View {
     let mut edges = Vec::new();
     for e in &master.edges {
         if let (Some(&s), Some(&t)) = (local_of.get(&e.source), local_of.get(&e.target)) {
-            edges.push(Edge { source: s, target: t, weight: e.weight, kind: e.kind });
+            edges.push(Edge {
+                source: s,
+                target: t,
+                weight: e.weight,
+                kind: e.kind,
+            });
         }
     }
     for e in &edges {
@@ -403,8 +424,18 @@ fn ego_view(master: &Graph, center: usize, hops: usize, seed: u64) -> View {
     }
 
     let mut graph = Graph { nodes, edges };
-    layout(&mut graph, &LayoutParams { seed, ..Default::default() });
-    View { graph, focus: local_of[&center], to_master: visible }
+    layout(
+        &mut graph,
+        &LayoutParams {
+            seed,
+            ..Default::default()
+        },
+    );
+    View {
+        graph,
+        focus: local_of[&center],
+        to_master: visible,
+    }
 }
 
 /// Undirected adjacency lists over the master graph.
@@ -490,10 +521,14 @@ fn ui(
     // Preview open => graph shares the row with a right-hand pane.
     let graph_area = if let Mode::Preview(p) = mode {
         let [left, pane] =
-            Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(main);
+            Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)])
+                .areas(main);
         let block = Block::bordered().title(format!(" {} ", p.title));
         frame.render_widget(
-            Paragraph::new(p.body.clone()).block(block).wrap(Wrap { trim: false }).scroll((p.scroll, 0)),
+            Paragraph::new(p.body.clone())
+                .block(block)
+                .wrap(Wrap { trim: false })
+                .scroll((p.scroll, 0)),
             pane,
         );
         left
@@ -523,7 +558,11 @@ fn ui(
             ctx.layer(); // nodes over edges
             for n in &graph.nodes {
                 let is_focus = n.id == focus;
-                let r = if is_focus { radius(n.degree) + 0.02 } else { radius(n.degree) };
+                let r = if is_focus {
+                    radius(n.degree) + 0.02
+                } else {
+                    radius(n.degree)
+                };
                 ctx.draw(&Circle {
                     x: n.x,
                     y: n.y,
@@ -542,7 +581,11 @@ fn ui(
         });
     frame.render_widget(canvas, graph_area);
 
-    let focus_label = graph.nodes.get(focus).map(|n| n.label.as_str()).unwrap_or("—");
+    let focus_label = graph
+        .nodes
+        .get(focus)
+        .map(|n| n.label.as_str())
+        .unwrap_or("—");
     let bar = match mode {
         Mode::Help => " HELP · any key to close · q quit ".to_string(),
         Mode::Preview(_) => format!(
@@ -568,7 +611,10 @@ fn ui(
         }
     };
     // REVERSED is monochrome-safe (an attribute, not a color), so it works under NO_COLOR.
-    frame.render_widget(Paragraph::new(bar).style(Style::new().add_modifier(Modifier::REVERSED)), status);
+    frame.render_widget(
+        Paragraph::new(bar).style(Style::new().add_modifier(Modifier::REVERSED)),
+        status,
+    );
 
     if let Mode::Help = mode {
         render_help(frame, main);
@@ -642,14 +688,21 @@ fn node_color(colors: bool, kind: NodeKind, is_focus: bool, is_neighbor: bool) -
 
 /// Labels to draw: the focus (white) plus its nearest neighbors (yellow).
 /// Capped so a high-degree hub doesn't bury the canvas in overlapping text.
-fn label_set<'a>(graph: &'a Graph, focus: usize, neighbors: &HashSet<usize>) -> Vec<(&'a Node, Color)> {
+fn label_set<'a>(
+    graph: &'a Graph,
+    focus: usize,
+    neighbors: &HashSet<usize>,
+) -> Vec<(&'a Node, Color)> {
     let mut out = Vec::new();
     let Some(f) = graph.nodes.get(focus) else {
         return out;
     };
     out.push((f, Color::White));
 
-    let mut near: Vec<&Node> = neighbors.iter().filter_map(|&i| graph.nodes.get(i)).collect();
+    let mut near: Vec<&Node> = neighbors
+        .iter()
+        .filter_map(|&i| graph.nodes.get(i))
+        .collect();
     // cap at 12 nearest neighbor labels; raise if hubs need fuller labeling.
     near.sort_by(|a, b| {
         let da = (a.x - f.x).hypot(a.y - f.y);
@@ -691,11 +744,22 @@ mod tests {
         // hub A linked from B, C, D
         let files = vec!["A.md".into(), "B.md".into(), "C.md".into(), "D.md".into()];
         let link = |t: &str| ParsedFile {
-            wikilinks: vec![RawLink { target: t.into(), embed: false }],
+            wikilinks: vec![RawLink {
+                target: t.into(),
+                embed: false,
+            }],
             ..Default::default()
         };
         let parsed = vec![ParsedFile::default(), link("A"), link("A"), link("A")];
-        build(&files, &parsed, &BuildOpts { tags_as_nodes: false, ghost: false, embeds: false })
+        build(
+            &files,
+            &parsed,
+            &BuildOpts {
+                tags_as_nodes: false,
+                ghost: false,
+                embeds: false,
+            },
+        )
     }
 
     #[test]
@@ -734,12 +798,24 @@ mod tests {
         layout(&mut g, &LayoutParams::default());
         let focus = most_connected(&g);
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| ui(f, &g, "test-vault", focus, 1, &Mode::Normal, 0, true, 2.0)).unwrap();
-        let content: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
-        assert!(content.contains("NORMAL"), "status bar should show the mode");
+        term.draw(|f| ui(f, &g, "test-vault", focus, 1, &Mode::Normal, 0, true, 2.0))
+            .unwrap();
+        let content: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            content.contains("NORMAL"),
+            "status bar should show the mode"
+        );
         assert!(content.contains("focus:"), "status bar should show focus");
         assert!(
-            content.chars().any(|c| ('\u{2800}'..='\u{28FF}').contains(&c)),
+            content
+                .chars()
+                .any(|c| ('\u{2800}'..='\u{28FF}').contains(&c)),
             "expected braille glyphs"
         );
     }
@@ -749,10 +825,20 @@ mod tests {
         let mut g = star();
         layout(&mut g, &LayoutParams::default());
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| ui(f, &g, "test-vault", 0, 1, &Mode::Help, 0, true, 2.0)).unwrap();
-        let content: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        term.draw(|f| ui(f, &g, "test-vault", 0, 1, &Mode::Help, 0, true, 2.0))
+            .unwrap();
+        let content: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
         assert!(content.contains("keys"), "help overlay should be titled");
-        assert!(content.contains("fuzzy search"), "help should list bindings");
+        assert!(
+            content.contains("fuzzy search"),
+            "help should list bindings"
+        );
     }
 
     #[test]
@@ -761,17 +847,34 @@ mod tests {
         layout(&mut g, &LayoutParams::default());
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
         // colors=false must not panic and still draw the graph
-        term.draw(|f| ui(f, &g, "test-vault", 0, 1, &Mode::Normal, 0, false, 2.0)).unwrap();
-        let content: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
-        assert!(content.chars().any(|c| ('\u{2800}'..='\u{28FF}').contains(&c)));
+        term.draw(|f| ui(f, &g, "test-vault", 0, 1, &Mode::Normal, 0, false, 2.0))
+            .unwrap();
+        let content: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(content
+            .chars()
+            .any(|c| ('\u{2800}'..='\u{28FF}').contains(&c)));
     }
 
     #[test]
     fn wider_cells_widen_x_range() {
-        let area = Rect { x: 0, y: 0, width: 80, height: 24 };
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 80,
+            height: 24,
+        };
         let (x_square, _) = bounds(area, 2.0);
         let (x_wide, _) = bounds(area, 1.0); // taller-looking cells => more x range to stay round
-        assert!(x_wide > x_square, "smaller cell_aspect should widen the x range");
+        assert!(
+            x_wide > x_square,
+            "smaller cell_aspect should widen the x range"
+        );
     }
 
     #[test]
@@ -785,10 +888,23 @@ mod tests {
             scroll: 0,
         });
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| ui(f, &g, "test-vault", 0, 1, &mode, 0, true, 2.0)).unwrap();
-        let content: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
-        assert!(content.contains("PREVIEW"), "status bar should show preview mode");
-        assert!(content.contains("amplifier"), "pane should show the note body");
+        term.draw(|f| ui(f, &g, "test-vault", 0, 1, &mode, 0, true, 2.0))
+            .unwrap();
+        let content: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            content.contains("PREVIEW"),
+            "status bar should show preview mode"
+        );
+        assert!(
+            content.contains("amplifier"),
+            "pane should show the note body"
+        );
     }
 
     #[test]
@@ -797,32 +913,68 @@ mod tests {
         layout(&mut g, &LayoutParams::default());
         let mode = Mode::Search("ab".to_string());
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| ui(f, &g, "test-vault", 0, 1, &mode, 3, true, 2.0)).unwrap();
-        let content: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
-        assert!(content.contains("SEARCH /ab"), "status should echo the query");
-        assert!(content.contains("3 matches"), "status should show match count");
+        term.draw(|f| ui(f, &g, "test-vault", 0, 1, &mode, 3, true, 2.0))
+            .unwrap();
+        let content: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            content.contains("SEARCH /ab"),
+            "status should echo the query"
+        );
+        assert!(
+            content.contains("3 matches"),
+            "status should show match count"
+        );
     }
 
     #[test]
     fn fuzzy_matches_subsequence_and_ranks() {
         // exact prefix beats scattered subsequence; non-subsequence is None
-        assert!(fuzzy_score("salt", "Salt").unwrap() > fuzzy_score("salt", "Sweet Almond Loaf Tart").unwrap());
+        assert!(
+            fuzzy_score("salt", "Salt").unwrap()
+                > fuzzy_score("salt", "Sweet Almond Loaf Tart").unwrap()
+        );
         assert_eq!(fuzzy_score("zzz", "Salt"), None);
         assert!(fuzzy_score("", "Salt").is_some()); // empty query trivially matches
     }
 
     #[test]
     fn search_ranks_best_label_first() {
-        let files = vec!["Salt.md".into(), "Sourdough Loaf.md".into(), "Olive Oil.md".into()];
-        let parsed = vec![ParsedFile::default(), ParsedFile::default(), ParsedFile::default()];
-        let g = build(&files, &parsed, &BuildOpts { tags_as_nodes: false, ghost: false, embeds: false });
+        let files = vec![
+            "Salt.md".into(),
+            "Sourdough Loaf.md".into(),
+            "Olive Oil.md".into(),
+        ];
+        let parsed = vec![
+            ParsedFile::default(),
+            ParsedFile::default(),
+            ParsedFile::default(),
+        ];
+        let g = build(
+            &files,
+            &parsed,
+            &BuildOpts {
+                tags_as_nodes: false,
+                ghost: false,
+                embeds: false,
+            },
+        );
         let hits = search(&g, "salt");
         assert_eq!(g.nodes[hits[0]].label, "Salt");
     }
 
     #[test]
     fn jump_match_cycles_and_wraps() {
-        let mut stack = vec![View { graph: star(), focus: 0, to_master: (0..4).collect() }];
+        let mut stack = vec![View {
+            graph: star(),
+            focus: 0,
+            to_master: (0..4).collect(),
+        }];
         let matches = vec![1, 2, 3];
         let mut idx = 0;
         jump_match(&mut stack, &matches, &mut idx, 1); // -> matches[1] = node 2
@@ -837,7 +989,11 @@ mod tests {
 
     #[test]
     fn apply_top_match_focuses_best_hit() {
-        let mut stack = vec![View { graph: star(), focus: 0, to_master: (0..4).collect() }];
+        let mut stack = vec![View {
+            graph: star(),
+            focus: 0,
+            to_master: (0..4).collect(),
+        }];
         apply_top_match(&mut stack, &[2, 0, 1]);
         assert_eq!(stack[0].focus, 2);
         apply_top_match(&mut stack, &[]); // no matches: focus unchanged
@@ -858,7 +1014,10 @@ mod tests {
                 y: 0.0,
             },
         );
-        assert!(p.body.contains("dangling"), "ghost preview should explain there is no file");
+        assert!(
+            p.body.contains("dangling"),
+            "ghost preview should explain there is no file"
+        );
         assert_eq!(p.max_scroll(), 0);
     }
 

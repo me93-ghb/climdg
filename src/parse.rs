@@ -44,6 +44,10 @@ fn tag_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"#([A-Za-z][\w/-]*)").unwrap())
 }
+fn scheme_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[a-z][a-z0-9+.-]*://").unwrap())
+}
 
 /// Walk `root`, honoring .gitignore, returning vault-relative `/`-separated paths
 /// for files whose extension is in `exts`, minus anything under an `exclude` prefix.
@@ -106,12 +110,16 @@ pub fn parse_file(root: &Path, rel: &str) -> std::io::Result<ParsedFile> {
         if m.start() > 0 && body.as_bytes()[m.start() - 1] == b'!' {
             continue;
         }
-        let url = cap[1].split_whitespace().next().unwrap_or("").trim_matches(|c| c == '<' || c == '>');
+        let url = cap[1]
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_matches(|c| c == '<' || c == '>');
         if url.is_empty()
             || url.starts_with('#')
             || url.starts_with("mailto:")
             || url.starts_with("tel:")
-            || Regex::new(r"^[a-z][a-z0-9+.-]*://").unwrap().is_match(url)
+            || scheme_re().is_match(url)
         {
             continue;
         }
@@ -149,7 +157,10 @@ fn scan_tags(text: &str, out: &mut Vec<String>) {
 
 /// Split a leading `---\n ... \n---` YAML block from the body. Returns (frontmatter, body).
 fn split_frontmatter(raw: &str) -> (Option<&str>, &str) {
-    let rest = match raw.strip_prefix("---\n").or_else(|| raw.strip_prefix("---\r\n")) {
+    let rest = match raw
+        .strip_prefix("---\n")
+        .or_else(|| raw.strip_prefix("---\r\n"))
+    {
         Some(r) => r,
         None => return (None, raw),
     };

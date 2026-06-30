@@ -1,61 +1,115 @@
 # climdg
 
-Terminal markdown-graph viewer. Reads a folder of markdown notes, builds the
-wikilink/markdown-link graph, and (eventually) draws it as an interactive
-force-directed graph in the terminal.
-
-## Status: Phase 8 — polish · v0.1 feature-complete
-
-Full interactive terminal graph viewer: parse -> seeded force layout -> Braille
-render -> modal navigation (focus, ego-graph drilling, preview, `$EDITOR`, fuzzy
-search), plus a help overlay, color degrade, and terminal cell-aspect handling.
-All spec §13 acceptance criteria met. `--export-*` is headless; piped output
-prints a text summary.
-
-Keys: `hjkl` move · `o`/`Enter` drill in · `Esc`/`O`/`Backspace` drill out ·
-`Space` preview (then `j`/`k`/Ctrl-d/u scroll) · `/` fuzzy search (focus tracks
-the best match; `Enter` commit, `Esc` cancel) · `n`/`N` cycle matches · `e` edit
-in `$VISUAL`/`$EDITOR` · `?` help · `q`/`Ctrl-C` quit.
-
-Flags: `--seed`, `--iterations`, `--ego-hops`, `--tags off|nodes`, `--no-ghost`,
-`--embeds`, `--exclude DIR`, `--ext`, `--color auto|always|never` (honors
-`NO_COLOR`), `--cell-aspect RATIO` (auto-detected from the terminal's pixel size
-via `window_size`, falling back to 2.0).
-
-Deferred (beyond v0.1 acceptance): TOML config file (`~/.config/climdg/…`,
-`.climdg.toml`) and remappable keybindings. CLI flags cover the same settings
-today; a config file only adds persistence, so it waits until there's a real
-need. Live file-watch/rescan is an explicit v0.1 non-goal.
+An Obsidian-style markdown link-graph viewer that runs **inside your terminal**,
+with modal, vim/helix-flavored navigation. Point it at a folder of notes and it
+parses the links, lays the graph out with a force simulation, and draws it with
+Braille subpixels — then you move around with `hjkl`.
 
 ```
-climdg <VAULT> [--export-json FILE] [--export-dot FILE]
-               [--tags off|nodes] [--no-ghost] [--embeds]
-               [--exclude DIR]... [--ext md,markdown]
-               [--seed N] [--iterations N]
+climdg ~/notes
 ```
 
-Use `-` as FILE to write to stdout. With no `--export-*`, prints a summary
-(node/edge counts, top hubs, dangling links) to stderr.
+> Status: **v0.1**, actively developed. Tested on macOS; Linux is exercised in CI;
+> Windows is experimental (see [Platform support](#platform-support)).
 
+## Features
+
+- Parses `[[wikilinks]]` (aliases, headings, folder-qualified), markdown
+  `[](local.md)` links, and `#tags`; respects `.gitignore`.
+- Force-directed layout (seeded, so the same vault lays out the same way every run).
+- Braille-rendered graph with degree-sized nodes and an aspect-corrected,
+  round-looking picture.
+- Modal navigation: spatial focus movement, ego-graph drill in/out, note preview,
+  open-in-`$EDITOR`, and incremental fuzzy search.
+- Headless `--export-json` / `--export-dot` for piping into other tools.
+- Honors `NO_COLOR`; degrades cleanly on low-color terminals.
+
+## Install
+
+```sh
+# from source (requires Rust 1.82+)
+git clone https://github.com/<you>/climdg
+cd climdg
+cargo install --path .
 ```
-cargo run -- ~/notes --export-json -        # graph to stdout
-cargo run -- ~/notes --exclude _AI          # skip a generated-content folder
-cargo test                                  # 11 unit tests (parse + resolve)
+
+## Usage
+
+```sh
+climdg <VAULT>                      # open the interactive viewer
+climdg <VAULT> --exclude _AI        # ignore a folder (e.g. generated notes)
+climdg <VAULT> --tags nodes         # promote #tags to graph nodes
+climdg <VAULT> --export-json -      # headless: write graph JSON to stdout
+climdg <VAULT> --export-dot out.dot # headless: Graphviz (render: neato -n -Tsvg)
 ```
 
-## Decisions worth knowing
+On a real terminal with no `--export-*`, climdg opens the TUI. When stdout is
+piped/redirected it prints a text summary instead (node/edge counts, top hubs,
+dangling links).
 
-- **Link resolution** collapses `[[Salt]]`, `[[Ingredients/Salt]]`, and
-  `[[Ingredients/Salt.md]]` to one node (strip-ext exact path -> unique
-  basename -> case-insensitive basename). Unresolved -> ghost node.
-- **Wikilinks via regex**, not pulldown-cmark — wikilinks already need a custom
-  scanner and code fences are stripped first, so one scanner covers both link
-  types. Add pulldown-cmark only if rich markdown parsing is needed.
-- **No Barnes–Hut** in v0.1 layout: real vaults here are ~30 nodes; naive O(n²)
-  is fine until ~2k. Layout = Coulomb repulsion + Hooke springs (rest length
-  grows with combined degree) + gravity + linear cooling, normalized to a unit
-  box. Seeded splitmix64 PRNG (no `rand` dep) -> identical layout per seed.
-- **Self-links dropped**, parallel links collapse to a weighted edge, frontmatter
-  tag/alias lists are flat-string only.
+### Keybindings
 
-## v0.1 complete. Possible next: TOML config + remappable keys, live rescan, richer markdown preview.
+| Key | Action |
+|---|---|
+| `h` `j` `k` `l` / arrows | move focus to the nearest node in that direction |
+| `o` / `Enter` | drill into the focused node's ego-graph |
+| `O` / `Backspace` | drill back out |
+| `Space` | toggle the preview pane (then `j`/`k`, `Ctrl-d`/`Ctrl-u` scroll) |
+| `/` | fuzzy search (focus tracks the best match; `Enter` commit, `Esc` cancel) |
+| `n` / `N` | next / previous search match |
+| `e` | open the focused note in `$VISUAL`/`$EDITOR` |
+| `?` | help overlay |
+| `q` / `Ctrl-C` | quit |
+
+### Flags
+
+`--seed N` · `--iterations N` · `--ego-hops N` · `--tags off|nodes` ·
+`--no-ghost` · `--embeds` · `--exclude DIR` (repeatable) · `--ext md,markdown` ·
+`--color auto|always|never` · `--cell-aspect RATIO`.
+
+`--cell-aspect` overrides the terminal's character-cell height:width ratio (used
+to keep circles round); by default it's auto-detected from the terminal's
+reported pixel size, falling back to `2.0`.
+
+## How it works
+
+Parse -> graph -> force layout -> render, each layer independently testable:
+
+- **Resolution** collapses `[[Salt]]`, `[[Ingredients/Salt]]`, and
+  `[[Ingredients/Salt.md]]` to one node (strip-ext exact path -> unique basename ->
+  case-insensitive basename); unresolved links become dim "ghost" nodes.
+- **Layout** is Coulomb repulsion + Hooke springs (rest length grows with combined
+  degree) + gravity + linear cooling, normalized to a unit box. Seeded splitmix64
+  PRNG means deterministic output and no `rand` dependency. O(n²) repulsion — fine
+  to a few thousand nodes.
+- **Render** uses ratatui's Canvas with the Braille marker (2×4 subpixels/cell).
+
+## Platform support
+
+| OS | Status |
+|---|---|
+| macOS | Tested (primary target). |
+| Linux | Builds + tests in CI; should work — please report issues. |
+| Windows | Experimental: builds in CI (non-blocking), not yet verified end-to-end. |
+
+## Roadmap
+
+- **Linux**: promote from "should work" to "supported" once it has real-world use.
+- **Windows**: verify the TUI (raw mode, alt-screen, `$EDITOR` suspend/resume) and
+  path handling end-to-end, then make CI blocking.
+- TOML config (`~/.config/climdg/config.toml`, per-vault `.climdg.toml`) and
+  remappable keybindings — CLI flags cover the settings today, so this is about
+  persistence.
+- Live file-watch / rescan (currently an explicit non-goal).
+- Richer markdown rendering in the preview pane.
+
+## Contributing
+
+Issues and PRs welcome. CI enforces `cargo fmt --check`, `cargo clippy -D warnings`,
+and `cargo test` — run those locally before pushing. The codebase is one crate
+(`parse` -> `graph` -> `layout` -> `tui`); the git history is a clean phase-by-phase
+build if you want the tour.
+
+## License
+
+[MIT](LICENSE) © me93-ghb

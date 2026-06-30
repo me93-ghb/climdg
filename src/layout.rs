@@ -15,7 +15,13 @@ pub struct LayoutParams {
 impl Default for LayoutParams {
     fn default() -> Self {
         // tuning constants live here, not in a config file — promote to TOML in phase 8.
-        LayoutParams { seed: 42, iterations: 500, repulsion: 1.0, spring: 0.1, gravity: 0.05 }
+        LayoutParams {
+            seed: 42,
+            iterations: 500,
+            repulsion: 1.0,
+            spring: 0.1,
+            gravity: 0.05,
+        }
     }
 }
 
@@ -164,10 +170,27 @@ mod tests {
 
     fn star_graph() -> Graph {
         // hub A linked from B, C, D
-        let files = vec!["A.md", "B.md", "C.md", "D.md"].into_iter().map(String::from).collect::<Vec<_>>();
-        let link = |t: &str| ParsedFile { wikilinks: vec![RawLink { target: t.into(), embed: false }], ..Default::default() };
+        let files = vec!["A.md", "B.md", "C.md", "D.md"]
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>();
+        let link = |t: &str| ParsedFile {
+            wikilinks: vec![RawLink {
+                target: t.into(),
+                embed: false,
+            }],
+            ..Default::default()
+        };
         let parsed = vec![ParsedFile::default(), link("A"), link("A"), link("A")];
-        build(&files, &parsed, &BuildOpts { tags_as_nodes: false, ghost: false, embeds: false })
+        build(
+            &files,
+            &parsed,
+            &BuildOpts {
+                tags_as_nodes: false,
+                ghost: false,
+                embeds: false,
+            },
+        )
     }
 
     #[test]
@@ -187,7 +210,13 @@ mod tests {
         let mut g = star_graph();
         layout(&mut g, &LayoutParams::default());
         for n in &g.nodes {
-            assert!(n.x.is_finite() && n.y.is_finite(), "{} -> ({},{})", n.label, n.x, n.y);
+            assert!(
+                n.x.is_finite() && n.y.is_finite(),
+                "{} -> ({},{})",
+                n.label,
+                n.x,
+                n.y
+            );
         }
     }
 
@@ -195,9 +224,25 @@ mod tests {
     fn different_seed_changes_layout() {
         let mut a = star_graph();
         let mut b = star_graph();
-        layout(&mut a, &LayoutParams { seed: 1, ..Default::default() });
-        layout(&mut b, &LayoutParams { seed: 999, ..Default::default() });
-        let moved = a.nodes.iter().zip(&b.nodes).any(|(x, y)| (x.x - y.x).abs() > 1e-9 || (x.y - y.y).abs() > 1e-9);
+        layout(
+            &mut a,
+            &LayoutParams {
+                seed: 1,
+                ..Default::default()
+            },
+        );
+        layout(
+            &mut b,
+            &LayoutParams {
+                seed: 999,
+                ..Default::default()
+            },
+        );
+        let moved = a
+            .nodes
+            .iter()
+            .zip(&b.nodes)
+            .any(|(x, y)| (x.x - y.x).abs() > 1e-9 || (x.y - y.y).abs() > 1e-9);
         assert!(moved, "different seeds should produce different layouts");
     }
 
@@ -205,7 +250,14 @@ mod tests {
     fn normalized_into_unit_box() {
         let mut g = star_graph();
         layout(&mut g, &LayoutParams::default());
-        let max = g.nodes.iter().map(|n| n.x.abs().max(n.y.abs())).fold(0.0f64, f64::max);
-        assert!((max - 1.0).abs() < 1e-9, "largest extent should be 1, got {max}");
+        let max = g
+            .nodes
+            .iter()
+            .map(|n| n.x.abs().max(n.y.abs()))
+            .fold(0.0f64, f64::max);
+        assert!(
+            (max - 1.0).abs() < 1e-9,
+            "largest extent should be 1, got {max}"
+        );
     }
 }
