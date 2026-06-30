@@ -68,6 +68,13 @@ impl Preview {
     }
 }
 
+/// Interaction mode. Search keeps the in-progress query; Preview owns its pane state.
+enum Mode {
+    Normal,
+    Preview(Preview),
+    Search(String),
+}
+
 /// Take over the terminal, draw the graph, and run the navigation loop.
 /// `master` is the whole-vault graph; ego views are always cut from it.
 pub fn run(master: &Graph, vault: &Path, ego_hops: usize, seed: u64) -> io::Result<()> {
@@ -86,61 +93,170 @@ fn event_loop(
 ) -> io::Result<()> {
     let vault_display = vault.display().to_string();
     let mut stack: Vec<View> = vec![root_view(master)];
-    let mut preview: Option<Preview> = None; // Some => Preview mode
+    let mut mode = Mode::Normal;
+    let mut matches: Vec<usize> = Vec::new(); // last search results, current-view indices (for n/N)
+    let mut match_idx = 0usize;
+    let mut saved_focus = 0usize; // focus to restore if a search is cancelled
+
     loop {
         {
             let v = stack.last().expect("stack is never empty");
-            terminal.draw(|f| ui(f, &v.graph, &vault_display, v.focus, stack.len(), preview.as_ref()))?;
+            terminal.draw(|f| ui(f, &v.graph, &vault_display, v.focus, stack.len(), &mode, matches.len()))?;
         }
         let Event::Key(k) = event::read()? else {
             continue;
         };
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
 
-        // global: quit and edit work in either mode
-        if matches!(k.code, KeyCode::Char('q')) || (k.code == KeyCode::Char('c') && ctrl) {
+        // Ctrl-C always quits, even mid-search.
+        if k.code == KeyCode::Char('c') && ctrl {
             return Ok(());
         }
-        if k.code == KeyCode::Char('e') {
-            let rel = current_node(&stack).path.clone();
-            if let Some(rel) = rel {
-                edit_file(terminal, vault, &rel)?;
-                if preview.is_some() {
-                    preview = Some(load_preview(vault, current_node(&stack)));
-                }
-            }
-            continue;
-        }
 
-        match preview.as_mut() {
-            Some(p) => match k.code {
-                KeyCode::Char(' ') | KeyCode::Esc => preview = None,
-                KeyCode::Char('j') | KeyCode::Down => p.scroll = (p.scroll + 1).min(p.max_scroll()),
-                KeyCode::Char('k') | KeyCode::Up => p.scroll = p.scroll.saturating_sub(1),
-                KeyCode::Char('d') if ctrl => p.scroll = (p.scroll + 10).min(p.max_scroll()),
-                KeyCode::Char('u') if ctrl => p.scroll = p.scroll.saturating_sub(10),
-                _ => {}
-            },
-            None => match k.code {
+        let mut transition: Option<Mode> = None;
+        match &mut mode {
+            Mode::Normal => match k.code {
+                KeyCode::Char('q') => return Ok(()),
                 KeyCode::Char('h') | KeyCode::Left => move_focus(&mut stack, Dir::Left),
                 KeyCode::Char('j') | KeyCode::Down => move_focus(&mut stack, Dir::Down),
                 KeyCode::Char('k') | KeyCode::Up => move_focus(&mut stack, Dir::Up),
                 KeyCode::Char('l') | KeyCode::Right => move_focus(&mut stack, Dir::Right),
-                KeyCode::Char(' ') => preview = Some(load_preview(vault, current_node(&stack))),
+                KeyCode::Char(' ') => {
+                    transition = Some(Mode::Preview(load_preview(vault, current_node(&stack))));
+                }
+                KeyCode::Char('e') => {
+                    let rel = current_node(&stack).path.clone();
+                    if let Some(rel) = rel {
+                        edit_file(terminal, vault, &rel)?;
+                    }
+                }
                 KeyCode::Enter | KeyCode::Char('o') => {
                     let v = stack.last().expect("stack is never empty");
                     stack.push(ego_view(master, v.to_master[v.focus], ego_hops, seed));
+                    matches.clear(); // indices no longer valid in the new view
                 }
-                // drill out: pop back to the broader view (root "out" is a no-op)
                 KeyCode::Char('O') | KeyCode::Backspace => {
                     if stack.len() > 1 {
                         stack.pop();
+                        matches.clear();
+                    }
+                }
+                KeyCode::Char('/') => {
+                    saved_focus = stack.last().expect("stack is never empty").focus;
+                    matches.clear();
+                    transition = Some(Mode::Search(String::new()));
+                }
+                KeyCode::Char('n') => jump_match(&mut stack, &matches, &mut match_idx, 1),
+                KeyCode::Char('N') => jump_match(&mut stack, &matches, &mut match_idx, -1),
+                _ => {}
+            },
+            Mode::Preview(p) => match k.code {
+                KeyCode::Char('q') => return Ok(()),
+                KeyCode::Char(' ') | KeyCode::Esc => transition = Some(Mode::Normal),
+                KeyCode::Char('j') | KeyCode::Down => p.scroll = (p.scroll + 1).min(p.max_scroll()),
+                KeyCode::Char('k') | KeyCode::Up => p.scroll = p.scroll.saturating_sub(1),
+                KeyCode::Char('d') if ctrl => p.scroll = (p.scroll + 10).min(p.max_scroll()),
+                KeyCode::Char('u') if ctrl => p.scroll = p.scroll.saturating_sub(10),
+                KeyCode::Char('e') => {
+                    let rel = current_node(&stack).path.clone();
+                    if let Some(rel) = rel {
+                        edit_file(terminal, vault, &rel)?;
+                        *p = load_preview(vault, current_node(&stack));
                     }
                 }
                 _ => {}
             },
+            // Incremental fuzzy finder: focus tracks the best match live as you type.
+            Mode::Search(query) => match k.code {
+                KeyCode::Esc => {
+                    set_focus(&mut stack, saved_focus); // cancel: restore where we were
+                    matches.clear();
+                    transition = Some(Mode::Normal);
+                }
+                KeyCode::Enter => {
+                    match_idx = 0;
+                    transition = Some(Mode::Normal); // commit: keep matches for n/N
+                }
+                KeyCode::Backspace => {
+                    query.pop();
+                    matches = search(&stack.last().expect("stack is never empty").graph, query);
+                    apply_top_match(&mut stack, &matches);
+                }
+                KeyCode::Char(c) => {
+                    query.push(c);
+                    matches = search(&stack.last().expect("stack is never empty").graph, query);
+                    apply_top_match(&mut stack, &matches);
+                }
+                _ => {}
+            },
+        }
+        if let Some(m) = transition {
+            mode = m;
         }
     }
+}
+
+fn set_focus(stack: &mut [View], focus: usize) {
+    if let Some(v) = stack.last_mut() {
+        if focus < v.graph.nodes.len() {
+            v.focus = focus;
+        }
+    }
+}
+
+fn apply_top_match(stack: &mut [View], matches: &[usize]) {
+    if let Some(&first) = matches.first() {
+        set_focus(stack, first);
+    }
+}
+
+/// Move to the next/prev (`step` ±1) committed search match, wrapping.
+fn jump_match(stack: &mut [View], matches: &[usize], idx: &mut usize, step: isize) {
+    if matches.is_empty() {
+        return;
+    }
+    let len = matches.len();
+    *idx = ((*idx as isize + step).rem_euclid(len as isize)) as usize;
+    set_focus(stack, matches[*idx]);
+}
+
+/// Rank node labels against a fuzzy query, best first. Empty query => no matches.
+fn search(graph: &Graph, query: &str) -> Vec<usize> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let mut scored: Vec<(i32, usize)> = graph
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| fuzzy_score(query, &n.label).map(|s| (s, i)))
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1))); // high score first, stable by id
+    scored.into_iter().map(|(_, i)| i).collect()
+}
+
+/// Subsequence fuzzy score (case-insensitive): all query chars must appear in order.
+/// Rewards a start-of-label match and contiguous runs; penalizes longer labels.
+fn fuzzy_score(query: &str, label: &str) -> Option<i32> {
+    let q: Vec<char> = query.to_lowercase().chars().collect();
+    let l: Vec<char> = label.to_lowercase().chars().collect();
+    let mut qi = 0;
+    let mut score = 0i32;
+    let mut last: Option<usize> = None;
+    for (li, &lc) in l.iter().enumerate() {
+        if qi < q.len() && lc == q[qi] {
+            if li == 0 {
+                score += 10;
+            }
+            if last == Some(li.wrapping_sub(1)) {
+                score += 5; // contiguous with the previous match
+            }
+            score += 1;
+            last = Some(li);
+            qi += 1;
+        }
+    }
+    (qi == q.len()).then(|| score - l.len() as i32 / 4)
 }
 
 fn current_node<'a>(stack: &'a [View]) -> &'a Node {
@@ -318,20 +434,22 @@ fn neighbors_of(graph: &Graph, focus: usize) -> HashSet<usize> {
 }
 
 /// Render one frame (the in-module tests drive this directly via TestBackend).
-/// `depth` is the drill-stack depth (1 = whole vault); `preview` Some => pane open.
+/// `depth` is the drill-stack depth (1 = whole vault); `match_count` is the live
+/// search-result count (shown only in Search mode).
 fn ui(
     frame: &mut Frame,
     graph: &Graph,
     vault: &str,
     focus: usize,
     depth: usize,
-    preview: Option<&Preview>,
+    mode: &Mode,
+    match_count: usize,
 ) {
     let [main, status] =
         Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(frame.area());
 
     // Preview open => graph shares the row with a right-hand pane.
-    let graph_area = if let Some(p) = preview {
+    let graph_area = if let Mode::Preview(p) = mode {
         let [left, pane] =
             Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(main);
         let block = Block::bordered().title(format!(" {} ", p.title));
@@ -391,21 +509,28 @@ fn ui(
     frame.render_widget(canvas, graph_area);
 
     let focus_label = graph.nodes.get(focus).map(|n| n.label.as_str()).unwrap_or("—");
-    let bar = if preview.is_some() {
-        format!(
+    let bar = match mode {
+        Mode::Preview(_) => format!(
             " PREVIEW · {} · {} · j/k scroll · Space close · e edit · q quit ",
             vault, focus_label,
-        )
-    } else {
-        let scope = if depth > 1 {
-            format!("ego·{focus_label} (depth {depth})")
-        } else {
-            "whole vault".to_string()
-        };
-        format!(
-            " NORMAL · {} · {} · focus: {} · {}n/{}e · hjkl move · o drill · Esc out · Space preview · e edit · q quit ",
-            vault, scope, focus_label, graph.nodes.len(), graph.edges.len(),
-        )
+        ),
+        Mode::Search(query) => format!(
+            " SEARCH /{}▏ · {} match{} · Enter jump · n/N cycle · Esc cancel ",
+            query,
+            match_count,
+            if match_count == 1 { "" } else { "es" },
+        ),
+        Mode::Normal => {
+            let scope = if depth > 1 {
+                format!("ego·{focus_label} (depth {depth})")
+            } else {
+                "whole vault".to_string()
+            };
+            format!(
+                " NORMAL · {} · {} · focus: {} · {}n/{}e · hjkl move · o drill · Esc out · Space preview · / search · e edit · q quit ",
+                vault, scope, focus_label, graph.nodes.len(), graph.edges.len(),
+            )
+        }
     };
     // fixed colors; honor NO_COLOR / <256-color degrade in phase 8 (polish).
     frame.render_widget(
@@ -510,7 +635,7 @@ mod tests {
         layout(&mut g, &LayoutParams::default());
         let focus = most_connected(&g);
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| ui(f, &g, "test-vault", focus, 1, None)).unwrap();
+        term.draw(|f| ui(f, &g, "test-vault", focus, 1, &Mode::Normal, 0)).unwrap();
         let content: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
         assert!(content.contains("NORMAL"), "status bar should show the mode");
         assert!(content.contains("focus:"), "status bar should show focus");
@@ -524,17 +649,70 @@ mod tests {
     fn preview_pane_renders_content_and_mode() {
         let mut g = star();
         layout(&mut g, &LayoutParams::default());
-        let preview = Preview {
+        let mode = Mode::Preview(Preview {
             title: "A".to_string(),
             body: "salt is a flavor amplifier\nand a preservative".to_string(),
             lines: 2,
             scroll: 0,
-        };
+        });
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| ui(f, &g, "test-vault", 0, 1, Some(&preview))).unwrap();
+        term.draw(|f| ui(f, &g, "test-vault", 0, 1, &mode, 0)).unwrap();
         let content: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
         assert!(content.contains("PREVIEW"), "status bar should show preview mode");
         assert!(content.contains("amplifier"), "pane should show the note body");
+    }
+
+    #[test]
+    fn search_mode_renders_query_prompt() {
+        let mut g = star();
+        layout(&mut g, &LayoutParams::default());
+        let mode = Mode::Search("ab".to_string());
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| ui(f, &g, "test-vault", 0, 1, &mode, 3)).unwrap();
+        let content: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(content.contains("SEARCH /ab"), "status should echo the query");
+        assert!(content.contains("3 matches"), "status should show match count");
+    }
+
+    #[test]
+    fn fuzzy_matches_subsequence_and_ranks() {
+        // exact prefix beats scattered subsequence; non-subsequence is None
+        assert!(fuzzy_score("salt", "Salt").unwrap() > fuzzy_score("salt", "Sweet Almond Loaf Tart").unwrap());
+        assert_eq!(fuzzy_score("zzz", "Salt"), None);
+        assert!(fuzzy_score("", "Salt").is_some()); // empty query trivially matches
+    }
+
+    #[test]
+    fn search_ranks_best_label_first() {
+        let files = vec!["Salt.md".into(), "Sourdough Loaf.md".into(), "Olive Oil.md".into()];
+        let parsed = vec![ParsedFile::default(), ParsedFile::default(), ParsedFile::default()];
+        let g = build(&files, &parsed, &BuildOpts { tags_as_nodes: false, ghost: false, embeds: false });
+        let hits = search(&g, "salt");
+        assert_eq!(g.nodes[hits[0]].label, "Salt");
+    }
+
+    #[test]
+    fn jump_match_cycles_and_wraps() {
+        let mut stack = vec![View { graph: star(), focus: 0, to_master: (0..4).collect() }];
+        let matches = vec![1, 2, 3];
+        let mut idx = 0;
+        jump_match(&mut stack, &matches, &mut idx, 1); // -> matches[1] = node 2
+        assert_eq!((idx, stack[0].focus), (1, 2));
+        jump_match(&mut stack, &matches, &mut idx, -1); // -> matches[0] = node 1
+        assert_eq!((idx, stack[0].focus), (0, 1));
+        jump_match(&mut stack, &matches, &mut idx, -1); // wrap -> matches[2] = node 3
+        assert_eq!((idx, stack[0].focus), (2, 3));
+        jump_match(&mut stack, &[], &mut idx, 1); // empty: no-op
+        assert_eq!(stack[0].focus, 3);
+    }
+
+    #[test]
+    fn apply_top_match_focuses_best_hit() {
+        let mut stack = vec![View { graph: star(), focus: 0, to_master: (0..4).collect() }];
+        apply_top_match(&mut stack, &[2, 0, 1]);
+        assert_eq!(stack[0].focus, 2);
+        apply_top_match(&mut stack, &[]); // no matches: focus unchanged
+        assert_eq!(stack[0].focus, 2);
     }
 
     #[test]

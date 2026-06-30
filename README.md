@@ -4,17 +4,17 @@ Terminal markdown-graph viewer. Reads a folder of markdown notes, builds the
 wikilink/markdown-link graph, and (eventually) draws it as an interactive
 force-directed graph in the terminal.
 
-## Status: Phase 6 — render + nav + drill + preview/$EDITOR (done)
+## Status: Phase 7 — full interactive viewer (done)
 
-Walks a vault, lays out the link graph, draws it (ratatui Canvas, Braille),
-moves a focus cursor with `hjkl`, drills into a node's ego-graph with `o`/`Enter`
-(`Esc`/`O`/`Backspace` out), previews the focused note with `Space` (a scrollable
-side pane; `j`/`k`/Ctrl-d/u scroll, `Space`/`Esc` close), and opens it in
-`$VISUAL`/`$EDITOR` (fallback `vi`) with `e`. `--export-*` is headless; piped
-output prints a text summary.
+Walks a vault, lays out the link graph, draws it (ratatui Canvas, Braille), and
+drives it modally: focus navigation, ego-graph drilling, note preview, `$EDITOR`,
+and incremental fuzzy search. `--export-*` is headless; piped output prints a
+text summary.
 
 Keys: `hjkl` move · `o`/`Enter` drill in · `Esc`/`O`/`Backspace` drill out ·
-`Space` preview · `e` edit · `q`/`Ctrl-C` quit.
+`Space` preview (then `j`/`k`/Ctrl-d/u scroll) · `/` fuzzy search (focus tracks
+the best match; `Enter` commit, `Esc` cancel) · `n`/`N` cycle matches · `e` edit
+in `$VISUAL`/`$EDITOR` · `q`/`Ctrl-C` quit.
 
 ```
 climdg <VAULT> [--export-json FILE] [--export-dot FILE]
@@ -47,4 +47,4 @@ cargo test                                  # 11 unit tests (parse + resolve)
 - **Self-links dropped**, parallel links collapse to a weighted edge, frontmatter
   tag/alias lists are flat-string only.
 
-## Next: Phase 7 — fuzzy search over node labels (`/`, `n`/`N`).
+## Next: Phase 8 — config + keymap + polish (TOML, NO_COLOR, --cell-aspect, help overlay).
