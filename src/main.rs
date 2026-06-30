@@ -18,6 +18,13 @@ enum TagMode {
     Nodes,
 }
 
+#[derive(Clone, ValueEnum)]
+enum ColorMode {
+    Auto,
+    Always,
+    Never,
+}
+
 #[derive(Parser)]
 #[command(name = "climdg", version, about = "Parse a markdown vault into a graph and export it")]
 struct Cli {
@@ -55,6 +62,14 @@ struct Cli {
     /// Neighborhood hops shown when drilling into a node's ego-graph
     #[arg(long, default_value_t = 1)]
     ego_hops: usize,
+
+    /// Color output: auto (off if NO_COLOR), always, or never
+    #[arg(long, value_enum, default_value = "auto")]
+    color: ColorMode,
+
+    /// Override the terminal cell height:width ratio (default: auto-detect, else 2.0)
+    #[arg(long, value_name = "RATIO")]
+    cell_aspect: Option<f64>,
 
     /// Write graph as JSON to FILE ("-" for stdout)
     #[arg(long, value_name = "FILE")]
@@ -120,7 +135,19 @@ fn main() -> ExitCode {
     if headless {
         summary(&g, &cli.vault.display().to_string(), true);
     } else if std::io::stdout().is_terminal() {
-        if let Err(e) = tui::run(&g, &cli.vault, cli.ego_hops, cli.seed) {
+        let colors = match cli.color {
+            ColorMode::Always => true,
+            ColorMode::Never => false,
+            // NO_COLOR (set and non-empty) disables color per no-color.org
+            ColorMode::Auto => std::env::var_os("NO_COLOR").map_or(true, |v| v.is_empty()),
+        };
+        let opts = tui::ViewerOpts {
+            ego_hops: cli.ego_hops,
+            seed: cli.seed,
+            colors,
+            cell_aspect: cli.cell_aspect,
+        };
+        if let Err(e) = tui::run(&g, &cli.vault, opts) {
             eprintln!("error: {e}");
             return ExitCode::FAILURE;
         }

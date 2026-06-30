@@ -12,12 +12,12 @@ use ratatui::{
         terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
     },
     layout::{Constraint, Layout, Rect},
-    style::{Color, Style, Stylize},
+    style::{Color, Modifier, Style, Stylize},
     symbols::Marker,
     text::Line,
     widgets::{
         canvas::{Canvas, Circle, Line as CanvasLine},
-        Block, Paragraph, Wrap,
+        Block, Clear, Paragraph, Wrap,
     },
     DefaultTerminal, Frame,
 };
@@ -73,23 +73,51 @@ enum Mode {
     Normal,
     Preview(Preview),
     Search(String),
+    Help,
+}
+
+/// Runtime options for the viewer.
+pub struct ViewerOpts {
+    pub ego_hops: usize,
+    pub seed: u64,
+    pub colors: bool,           // false => NO_COLOR / --color never: monochrome
+    pub cell_aspect: Option<f64>, // None => auto-detect, fall back to 2.0
 }
 
 /// Take over the terminal, draw the graph, and run the navigation loop.
 /// `master` is the whole-vault graph; ego views are always cut from it.
-pub fn run(master: &Graph, vault: &Path, ego_hops: usize, seed: u64) -> io::Result<()> {
+pub fn run(master: &Graph, vault: &Path, opts: ViewerOpts) -> io::Result<()> {
+    let cell_aspect = resolve_cell_aspect(opts.cell_aspect);
     let mut terminal = ratatui::init(); // raw mode + alt screen + panic-restore hook
-    let result = event_loop(&mut terminal, master, vault, ego_hops, seed);
+    let result = event_loop(&mut terminal, master, vault, &opts, cell_aspect);
     ratatui::restore();
     result
+}
+
+/// Cell height/width ratio (≈2.0). Use the override, else the terminal's reported
+/// pixel size (TIOCGWINSZ via window_size), else the 1:2 default.
+fn resolve_cell_aspect(override_: Option<f64>) -> f64 {
+    if let Some(a) = override_ {
+        return a.clamp(0.5, 4.0);
+    }
+    if let Ok(ws) = ratatui::crossterm::terminal::window_size() {
+        if ws.width > 0 && ws.height > 0 && ws.columns > 0 && ws.rows > 0 {
+            let cell_w = ws.width as f64 / ws.columns as f64;
+            let cell_h = ws.height as f64 / ws.rows as f64;
+            if cell_w > 0.0 {
+                return (cell_h / cell_w).clamp(0.5, 4.0);
+            }
+        }
+    }
+    2.0 // 1:2 default when the terminal doesn't report pixel size
 }
 
 fn event_loop(
     terminal: &mut DefaultTerminal,
     master: &Graph,
     vault: &Path,
-    ego_hops: usize,
-    seed: u64,
+    opts: &ViewerOpts,
+    cell_aspect: f64,
 ) -> io::Result<()> {
     let vault_display = vault.display().to_string();
     let mut stack: Vec<View> = vec![root_view(master)];
@@ -101,7 +129,9 @@ fn event_loop(
     loop {
         {
             let v = stack.last().expect("stack is never empty");
-            terminal.draw(|f| ui(f, &v.graph, &vault_display, v.focus, stack.len(), &mode, matches.len()))?;
+            terminal.draw(|f| {
+                ui(f, &v.graph, &vault_display, v.focus, stack.len(), &mode, matches.len(), opts.colors, cell_aspect)
+            })?;
         }
         let Event::Key(k) = event::read()? else {
             continue;
@@ -132,7 +162,7 @@ fn event_loop(
                 }
                 KeyCode::Enter | KeyCode::Char('o') => {
                     let v = stack.last().expect("stack is never empty");
-                    stack.push(ego_view(master, v.to_master[v.focus], ego_hops, seed));
+                    stack.push(ego_view(master, v.to_master[v.focus], opts.ego_hops, opts.seed));
                     matches.clear(); // indices no longer valid in the new view
                 }
                 KeyCode::Char('O') | KeyCode::Backspace => {
@@ -148,6 +178,7 @@ fn event_loop(
                 }
                 KeyCode::Char('n') => jump_match(&mut stack, &matches, &mut match_idx, 1),
                 KeyCode::Char('N') => jump_match(&mut stack, &matches, &mut match_idx, -1),
+                KeyCode::Char('?') => transition = Some(Mode::Help),
                 _ => {}
             },
             Mode::Preview(p) => match k.code {
@@ -188,6 +219,11 @@ fn event_loop(
                     apply_top_match(&mut stack, &matches);
                 }
                 _ => {}
+            },
+            // Help overlay: q/Ctrl-C quit, any other key dismisses.
+            Mode::Help => match k.code {
+                KeyCode::Char('q') => return Ok(()),
+                _ => transition = Some(Mode::Normal),
             },
         }
         if let Some(m) = transition {
@@ -436,6 +472,7 @@ fn neighbors_of(graph: &Graph, focus: usize) -> HashSet<usize> {
 /// Render one frame (the in-module tests drive this directly via TestBackend).
 /// `depth` is the drill-stack depth (1 = whole vault); `match_count` is the live
 /// search-result count (shown only in Search mode).
+#[allow(clippy::too_many_arguments)]
 fn ui(
     frame: &mut Frame,
     graph: &Graph,
@@ -444,6 +481,8 @@ fn ui(
     depth: usize,
     mode: &Mode,
     match_count: usize,
+    colors: bool,
+    cell_aspect: f64,
 ) {
     let [main, status] =
         Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(frame.area());
@@ -463,7 +502,7 @@ fn ui(
     };
 
     let neighbors = neighbors_of(graph, focus);
-    let (xh, yh) = bounds(graph_area);
+    let (xh, yh) = bounds(graph_area, cell_aspect);
     let canvas = Canvas::default()
         .marker(Marker::Braille)
         .x_bounds([-xh, xh])
@@ -478,31 +517,26 @@ fn ui(
                     y1: a.y,
                     x2: b.x,
                     y2: b.y,
-                    color: if touches { Color::Indexed(178) } else { Color::Indexed(237) },
+                    color: edge_color(colors, touches),
                 });
             }
             ctx.layer(); // nodes over edges
             for n in &graph.nodes {
-                let (color, r) = if n.id == focus {
-                    (Color::White, radius(n.degree) + 0.02)
-                } else if neighbors.contains(&n.id) {
-                    (Color::LightYellow, radius(n.degree))
-                } else {
-                    let base = match n.kind {
-                        NodeKind::Note => Color::Cyan,
-                        NodeKind::Tag => Color::Magenta,
-                        NodeKind::Ghost => Color::DarkGray,
-                    };
-                    (base, radius(n.degree))
-                };
-                ctx.draw(&Circle { x: n.x, y: n.y, radius: r, color });
+                let is_focus = n.id == focus;
+                let r = if is_focus { radius(n.degree) + 0.02 } else { radius(n.degree) };
+                ctx.draw(&Circle {
+                    x: n.x,
+                    y: n.y,
+                    radius: r,
+                    color: node_color(colors, n.kind, is_focus, neighbors.contains(&n.id)),
+                });
             }
             ctx.layer(); // labels over nodes
             for (n, color) in label_set(graph, focus, &neighbors) {
                 ctx.print(
                     n.x,
                     n.y + radius(n.degree) + 0.03,
-                    Line::from(n.label.clone()).fg(color),
+                    Line::from(n.label.clone()).fg(if colors { color } else { Color::Reset }),
                 );
             }
         });
@@ -510,6 +544,7 @@ fn ui(
 
     let focus_label = graph.nodes.get(focus).map(|n| n.label.as_str()).unwrap_or("—");
     let bar = match mode {
+        Mode::Help => " HELP · any key to close · q quit ".to_string(),
         Mode::Preview(_) => format!(
             " PREVIEW · {} · {} · j/k scroll · Space close · e edit · q quit ",
             vault, focus_label,
@@ -527,16 +562,82 @@ fn ui(
                 "whole vault".to_string()
             };
             format!(
-                " NORMAL · {} · {} · focus: {} · {}n/{}e · hjkl move · o drill · Esc out · Space preview · / search · e edit · q quit ",
+                " NORMAL · {} · {} · focus: {} · {}n/{}e · hjkl move · o drill · / search · Space preview · ? help · q quit ",
                 vault, scope, focus_label, graph.nodes.len(), graph.edges.len(),
             )
         }
     };
-    // fixed colors; honor NO_COLOR / <256-color degrade in phase 8 (polish).
+    // REVERSED is monochrome-safe (an attribute, not a color), so it works under NO_COLOR.
+    frame.render_widget(Paragraph::new(bar).style(Style::new().add_modifier(Modifier::REVERSED)), status);
+
+    if let Mode::Help = mode {
+        render_help(frame, main);
+    }
+}
+
+const HELP_LINES: &[&str] = &[
+    "hjkl / arrows   move focus to nearest node",
+    "o / Enter       drill into ego-graph",
+    "O / Backspace   drill out",
+    "Space           toggle preview pane",
+    "j/k Ctrl-d/u    scroll preview",
+    "/               fuzzy search (Enter jump, Esc cancel)",
+    "n / N           next / prev search match",
+    "e               open note in $EDITOR",
+    "?               this help",
+    "q / Ctrl-C      quit",
+];
+
+/// Centered help overlay listing the keybindings.
+fn render_help(frame: &mut Frame, area: Rect) {
+    let w = 56u16.min(area.width);
+    let h = (HELP_LINES.len() as u16 + 2).min(area.height);
+    let popup = centered(area, w, h);
+    let body = HELP_LINES.join("\n");
+    frame.render_widget(Clear, popup);
     frame.render_widget(
-        Paragraph::new(bar).style(Style::new().bg(Color::Indexed(236)).fg(Color::White)),
-        status,
+        Paragraph::new(body).block(Block::bordered().title(" keys ")),
+        popup,
     );
+}
+
+/// Rect of size w×h centered within `area` (clamped to it).
+fn centered(area: Rect, w: u16, h: u16) -> Rect {
+    Rect {
+        x: area.x + area.width.saturating_sub(w) / 2,
+        y: area.y + area.height.saturating_sub(h) / 2,
+        width: w.min(area.width),
+        height: h.min(area.height),
+    }
+}
+
+/// Edge color, honoring monochrome mode. Focus-incident edges read brighter.
+fn edge_color(colors: bool, touches_focus: bool) -> Color {
+    if !colors {
+        Color::Reset
+    } else if touches_focus {
+        Color::Yellow
+    } else {
+        Color::DarkGray
+    }
+}
+
+/// Node color by role/kind, honoring monochrome mode (focus stays distinct via size + label).
+fn node_color(colors: bool, kind: NodeKind, is_focus: bool, is_neighbor: bool) -> Color {
+    if !colors {
+        return Color::Reset;
+    }
+    if is_focus {
+        Color::White
+    } else if is_neighbor {
+        Color::LightYellow
+    } else {
+        match kind {
+            NodeKind::Note => Color::Cyan,
+            NodeKind::Tag => Color::Magenta,
+            NodeKind::Ghost => Color::DarkGray,
+        }
+    }
 }
 
 /// Labels to draw: the focus (white) plus its nearest neighbors (yellow).
@@ -561,17 +662,15 @@ fn label_set<'a>(graph: &'a Graph, focus: usize, neighbors: &HashSet<usize>) -> 
 }
 
 /// Symmetric half-extents that keep a unit circle visually round.
-/// Braille gives 2×4 dots per cell and a cell is ~1:2 (w:h), so dots are ~square.
-/// assumes a 1:2 cell — phase 8 queries the terminal (CSI 16 t) or takes --cell-aspect.
-fn bounds(area: Rect) -> (f64, f64) {
+/// `cell_aspect` = cell height/width (≈2). The data x:y range must match the area's
+/// physical pixel ratio (width·cell_w : height·cell_h = width : height·cell_aspect).
+fn bounds(area: Rect, cell_aspect: f64) -> (f64, f64) {
     const R: f64 = 1.15; // layout normalized to max extent 1, plus margin
-    let dot_w = area.width.max(1) as f64 * 2.0;
-    let dot_h = area.height.max(1) as f64 * 4.0;
-    let aspect = dot_w / dot_h;
-    if aspect >= 1.0 {
-        (R * aspect, R)
+    let ratio = area.width.max(1) as f64 / (area.height.max(1) as f64 * cell_aspect);
+    if ratio >= 1.0 {
+        (R * ratio, R)
     } else {
-        (R, R / aspect)
+        (R, R / ratio)
     }
 }
 
@@ -635,7 +734,7 @@ mod tests {
         layout(&mut g, &LayoutParams::default());
         let focus = most_connected(&g);
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| ui(f, &g, "test-vault", focus, 1, &Mode::Normal, 0)).unwrap();
+        term.draw(|f| ui(f, &g, "test-vault", focus, 1, &Mode::Normal, 0, true, 2.0)).unwrap();
         let content: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
         assert!(content.contains("NORMAL"), "status bar should show the mode");
         assert!(content.contains("focus:"), "status bar should show focus");
@@ -643,6 +742,36 @@ mod tests {
             content.chars().any(|c| ('\u{2800}'..='\u{28FF}').contains(&c)),
             "expected braille glyphs"
         );
+    }
+
+    #[test]
+    fn help_overlay_lists_keys() {
+        let mut g = star();
+        layout(&mut g, &LayoutParams::default());
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| ui(f, &g, "test-vault", 0, 1, &Mode::Help, 0, true, 2.0)).unwrap();
+        let content: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(content.contains("keys"), "help overlay should be titled");
+        assert!(content.contains("fuzzy search"), "help should list bindings");
+    }
+
+    #[test]
+    fn renders_monochrome_without_panic() {
+        let mut g = star();
+        layout(&mut g, &LayoutParams::default());
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        // colors=false must not panic and still draw the graph
+        term.draw(|f| ui(f, &g, "test-vault", 0, 1, &Mode::Normal, 0, false, 2.0)).unwrap();
+        let content: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(content.chars().any(|c| ('\u{2800}'..='\u{28FF}').contains(&c)));
+    }
+
+    #[test]
+    fn wider_cells_widen_x_range() {
+        let area = Rect { x: 0, y: 0, width: 80, height: 24 };
+        let (x_square, _) = bounds(area, 2.0);
+        let (x_wide, _) = bounds(area, 1.0); // taller-looking cells => more x range to stay round
+        assert!(x_wide > x_square, "smaller cell_aspect should widen the x range");
     }
 
     #[test]
@@ -656,7 +785,7 @@ mod tests {
             scroll: 0,
         });
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| ui(f, &g, "test-vault", 0, 1, &mode, 0)).unwrap();
+        term.draw(|f| ui(f, &g, "test-vault", 0, 1, &mode, 0, true, 2.0)).unwrap();
         let content: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
         assert!(content.contains("PREVIEW"), "status bar should show preview mode");
         assert!(content.contains("amplifier"), "pane should show the note body");
@@ -668,7 +797,7 @@ mod tests {
         layout(&mut g, &LayoutParams::default());
         let mode = Mode::Search("ab".to_string());
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| ui(f, &g, "test-vault", 0, 1, &mode, 3)).unwrap();
+        term.draw(|f| ui(f, &g, "test-vault", 0, 1, &mode, 3, true, 2.0)).unwrap();
         let content: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
         assert!(content.contains("SEARCH /ab"), "status should echo the query");
         assert!(content.contains("3 matches"), "status should show match count");
