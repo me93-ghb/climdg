@@ -1,5 +1,6 @@
-//! climdg — phase 1: walk a markdown vault, build the link graph, export it.
-//! TUI/layout come later (see SPEC phases 2+). This binary parses and exports.
+//! climdg — a terminal markdown link-graph viewer. Build the graph from a vault
+//! directory, or read a prebuilt one on stdin (`--graph -`) so another tool can
+//! supply its own model; lay it out, then render/navigate it (or export it headless).
 
 mod graph;
 mod layout;
@@ -29,11 +30,12 @@ enum ColorMode {
 #[command(
     name = "climdg",
     version,
-    about = "Parse a markdown vault into a graph and export it"
+    about = "A terminal markdown link-graph viewer (a vault directory, or a graph fed on stdin)"
 )]
 struct Cli {
-    /// Path to the vault (a folder of markdown files)
-    vault: PathBuf,
+    /// Path to the vault (a folder of markdown files). Omit when using --graph;
+    /// then it is an optional root used only to open notes in $EDITOR.
+    vault: Option<PathBuf>,
 
     /// Tag handling: ignore tags, or promote each tag to a node
     #[arg(long, value_enum, default_value = "off")]
@@ -82,41 +84,24 @@ struct Cli {
     /// Write graph as Graphviz DOT to FILE ("-" for stdout)
     #[arg(long, value_name = "FILE")]
     export_dot: Option<String>,
+
+    /// Read a prebuilt graph as JSON instead of walking a vault ("-" for stdin).
+    /// The schema is what --export-json emits; climdg lays it out and renders it,
+    /// so another tool can supply its own model. Layout fields may be omitted.
+    #[arg(long, value_name = "FILE")]
+    graph: Option<String>,
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
 
-    if !cli.vault.is_dir() {
-        eprintln!(
-            "error: vault path is not a directory: {}",
-            cli.vault.display()
-        );
-        return ExitCode::FAILURE;
-    }
-
-    let files = parse::discover(&cli.vault, &cli.ext, &cli.exclude);
-    if files.is_empty() {
-        eprintln!(
-            "warning: no markdown files found under {}",
-            cli.vault.display()
-        );
-    }
-
-    let mut parsed = Vec::with_capacity(files.len());
-    for rel in &files {
-        match parse::parse_file(&cli.vault, rel) {
-            Ok(pf) => parsed.push(pf),
-            Err(e) => eprintln!("warning: skipping {rel}: {e}"),
+    let (mut g, root) = match load_graph(&cli) {
+        Ok(pair) => pair,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
         }
-    }
-
-    let opts = BuildOpts {
-        tags_as_nodes: matches!(cli.tags, TagMode::Nodes),
-        ghost: !cli.no_ghost,
-        embeds: cli.embeds,
     };
-    let mut g = graph::build(&files, &parsed, &opts);
     layout::layout(
         &mut g,
         &layout::LayoutParams {
@@ -125,6 +110,8 @@ fn main() -> ExitCode {
             ..Default::default()
         },
     );
+
+    let vault_display = root.display().to_string();
 
     // --export-* flags = headless mode. Otherwise open the TUI on a real terminal,
     // falling back to the text summary when stdout is redirected/piped.
@@ -143,8 +130,10 @@ fn main() -> ExitCode {
     }
 
     if headless {
-        summary(&g, &cli.vault.display().to_string(), true);
+        summary(&g, &vault_display, true);
     } else if std::io::stdout().is_terminal() {
+        // A fed graph arrives on stdin; the TUI still reads keys from /dev/tty
+        // (crossterm), so `--graph -` stays interactive (the fzf pattern).
         let colors = match cli.color {
             ColorMode::Always => true,
             ColorMode::Never => false,
@@ -157,14 +146,69 @@ fn main() -> ExitCode {
             colors,
             cell_aspect: cli.cell_aspect,
         };
-        if let Err(e) = tui::run(&g, &cli.vault, opts) {
+        if let Err(e) = tui::run(&g, &root, opts) {
             eprintln!("error: {e}");
             return ExitCode::FAILURE;
         }
     } else {
-        summary(&g, &cli.vault.display().to_string(), false);
+        summary(&g, &vault_display, false);
     }
     ExitCode::SUCCESS
+}
+
+/// Build the graph from whichever input mode was given: a prebuilt graph fed via
+/// `--graph` (stdin or a file), or a vault directory walked and parsed. Returns the
+/// graph plus a root path used to open notes and label the view.
+fn load_graph(cli: &Cli) -> Result<(Graph, PathBuf), String> {
+    if let Some(src) = &cli.graph {
+        let json = read_source(src).map_err(|e| format!("reading graph {src}: {e}"))?;
+        let mut g = Graph::from_json(&json).map_err(|e| format!("invalid graph JSON: {e}"))?;
+        g.validate()?;
+        g.recompute_degrees();
+        // A root is only needed to open notes / label the view; default to the cwd.
+        let root = cli.vault.clone().unwrap_or_else(|| PathBuf::from("."));
+        Ok((g, root))
+    } else {
+        let vault = cli
+            .vault
+            .as_ref()
+            .ok_or("provide a vault directory, or --graph <FILE> to read a prebuilt graph")?;
+        if !vault.is_dir() {
+            return Err(format!(
+                "vault path is not a directory: {}",
+                vault.display()
+            ));
+        }
+        let files = parse::discover(vault, &cli.ext, &cli.exclude);
+        if files.is_empty() {
+            eprintln!("warning: no markdown files found under {}", vault.display());
+        }
+        let mut parsed = Vec::with_capacity(files.len());
+        for rel in &files {
+            match parse::parse_file(vault, rel) {
+                Ok(pf) => parsed.push(pf),
+                Err(e) => eprintln!("warning: skipping {rel}: {e}"),
+            }
+        }
+        let opts = BuildOpts {
+            tags_as_nodes: matches!(cli.tags, TagMode::Nodes),
+            ghost: !cli.no_ghost,
+            embeds: cli.embeds,
+        };
+        Ok((graph::build(&files, &parsed, &opts), vault.clone()))
+    }
+}
+
+/// Read a graph source: stdin for "-", else the named file.
+fn read_source(src: &str) -> std::io::Result<String> {
+    if src == "-" {
+        use std::io::Read;
+        let mut s = String::new();
+        std::io::stdin().read_to_string(&mut s)?;
+        Ok(s)
+    } else {
+        std::fs::read_to_string(src)
+    }
 }
 
 fn write_out(dest: &str, content: &str) -> std::io::Result<()> {

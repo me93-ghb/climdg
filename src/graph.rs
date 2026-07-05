@@ -1,10 +1,10 @@
 //! Graph model + resolution + build + export. Turns ParsedFiles into nodes/edges.
 
 use crate::parse::ParsedFile;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NodeKind {
     Note,
@@ -12,35 +12,49 @@ pub enum NodeKind {
     Ghost,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum EdgeKind {
+    #[default]
     Link,
     Embed,
     Tag,
 }
 
-#[derive(Debug, Clone, Serialize)]
+// The layout fields (`degree`, `x`, `y`) are computed by climdg, so a tool feeding a
+// graph on stdin may omit them — `#[serde(default)]` fills them and `recompute_degrees`
+// + `layout` overwrite them. An edge needs only `source`/`target`; `weight`/`kind` default.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Node {
     pub id: usize,
     pub kind: NodeKind,
     pub label: String,
+    #[serde(default)]
     pub path: Option<String>, // relative path for notes; None for tag/ghost
+    #[serde(default)]
     pub degree: usize,
+    #[serde(default)]
     pub x: f64, // layout position (set by layout::layout); 0.0 until laid out
+    #[serde(default)]
     pub y: f64,
     // no velocity field — the cooling-capped integrator doesn't need one.
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Edge {
     pub source: usize,
     pub target: usize,
+    #[serde(default = "unit_weight")]
     pub weight: f32,
+    #[serde(default)]
     pub kind: EdgeKind,
 }
 
-#[derive(Debug, Clone, Serialize)]
+fn unit_weight() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Graph {
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
@@ -250,6 +264,49 @@ impl Graph {
         serde_json::to_string_pretty(self).expect("graph is serializable")
     }
 
+    /// Parse a prebuilt graph from JSON (the schema `to_json` emits). Lets another
+    /// tool supply its own model instead of climdg walking a vault. The layout fields
+    /// (`degree`/`x`/`y`) may be omitted; climdg recomputes and lays them out.
+    pub fn from_json(s: &str) -> serde_json::Result<Graph> {
+        serde_json::from_str(s)
+    }
+
+    /// Reject a fed graph that would break the invariants the layout, renderer, and
+    /// exporter rely on: ids must be `0..n` in order, and every edge must reference a
+    /// node in range. This is a trust boundary — the JSON is external input.
+    pub fn validate(&self) -> Result<(), String> {
+        let n = self.nodes.len();
+        for (i, node) in self.nodes.iter().enumerate() {
+            if node.id != i {
+                return Err(format!(
+                    "node at position {i} has id {} — ids must be 0..n in order",
+                    node.id
+                ));
+            }
+        }
+        for (j, e) in self.edges.iter().enumerate() {
+            if e.source >= n || e.target >= n {
+                return Err(format!(
+                    "edge {j} references a node id out of range (graph has {n} nodes)"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Recompute every node's degree (in + out) from the edges, so a fed graph need
+    /// not supply degrees and any it does supply stay consistent with the topology.
+    /// Mirrors the tally in [`build`]. Call only after [`validate`] (indexes edges).
+    pub fn recompute_degrees(&mut self) {
+        for node in &mut self.nodes {
+            node.degree = 0;
+        }
+        for e in &self.edges {
+            self.nodes[e.source].degree += 1;
+            self.nodes[e.target].degree += 1;
+        }
+    }
+
     pub fn to_dot(&self) -> String {
         // Positions are baked in — render with `neato -n -Tsvg` (or fdp) to honor them.
         const SCALE: f64 = 400.0; // unit box -> points, so nodes don't overlap
@@ -442,5 +499,75 @@ mod tests {
             },
         );
         assert_eq!(g.edges.len(), 0);
+    }
+
+    #[test]
+    fn json_roundtrips_through_from_json() {
+        let files = vec!["A.md".to_string(), "B.md".to_string()];
+        let parsed = vec![
+            ParsedFile {
+                wikilinks: vec![crate::parse::RawLink {
+                    target: "B".into(),
+                    embed: false,
+                }],
+                ..Default::default()
+            },
+            ParsedFile::default(),
+        ];
+        let g = build(
+            &files,
+            &parsed,
+            &BuildOpts {
+                tags_as_nodes: false,
+                ghost: true,
+                embeds: false,
+            },
+        );
+        let round = Graph::from_json(&g.to_json()).expect("own export parses");
+        round.validate().expect("own export is valid");
+        assert_eq!(round.nodes.len(), g.nodes.len());
+        assert_eq!(round.edges.len(), g.edges.len());
+        assert_eq!(round.nodes[1].label, "B");
+        assert_eq!(round.nodes[1].path.as_deref(), Some("B.md"));
+        assert_eq!(round.edges[0].kind, EdgeKind::Link);
+        assert_eq!(round.edges[0].weight, 1.0);
+    }
+
+    #[test]
+    fn from_json_defaults_layout_fields_and_recomputes_degree() {
+        // A producer supplies only topology — no x/y/degree, no edge weight/kind.
+        let json = r#"{
+            "nodes": [
+                {"id": 0, "kind": "note", "label": "A"},
+                {"id": 1, "kind": "note", "label": "B"}
+            ],
+            "edges": [{"source": 0, "target": 1}]
+        }"#;
+        let mut g = Graph::from_json(json).expect("minimal graph parses");
+        g.validate().expect("valid");
+        assert_eq!(g.nodes[0].x, 0.0);
+        assert_eq!(g.edges[0].weight, 1.0); // defaulted
+        assert_eq!(g.edges[0].kind, EdgeKind::Link); // defaulted
+        g.recompute_degrees();
+        assert_eq!(g.nodes[0].degree, 1);
+        assert_eq!(g.nodes[1].degree, 1);
+    }
+
+    #[test]
+    fn validate_rejects_out_of_range_edge() {
+        let json =
+            r#"{"nodes":[{"id":0,"kind":"note","label":"A"}],"edges":[{"source":0,"target":5}]}"#;
+        let g = Graph::from_json(json).unwrap();
+        assert!(
+            g.validate().is_err(),
+            "target 5 with 1 node must be rejected"
+        );
+    }
+
+    #[test]
+    fn validate_rejects_misordered_ids() {
+        let json = r#"{"nodes":[{"id":3,"kind":"note","label":"A"}],"edges":[]}"#;
+        let g = Graph::from_json(json).unwrap();
+        assert!(g.validate().is_err(), "id 3 at position 0 must be rejected");
     }
 }

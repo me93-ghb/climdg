@@ -22,6 +22,8 @@ climdg ~/notes
 - Modal navigation: spatial focus movement, ego-graph drill in/out, note preview,
   open-in-`$EDITOR`, and incremental fuzzy search.
 - Headless `--export-json` / `--export-dot` for piping into other tools.
+- Reads a prebuilt graph on stdin with `--graph -` (the `--export-json` schema), so
+  another tool can supply its own model and let climdg lay it out and draw it.
 - Honors `NO_COLOR`; degrades cleanly on low-color terminals.
 
 ## Install
@@ -41,7 +43,16 @@ climdg <VAULT> --exclude _AI        # ignore a folder (e.g. generated notes)
 climdg <VAULT> --tags nodes         # promote #tags to graph nodes
 climdg <VAULT> --export-json -      # headless: write graph JSON to stdout
 climdg <VAULT> --export-dot out.dot # headless: Graphviz (render: neato -n -Tsvg)
+climdg --graph - < graph.json       # render a prebuilt graph instead of a vault
+other-tool | climdg --graph -       # …fed live from another tool over a pipe
 ```
+
+With `--graph`, climdg does not walk a vault: it reads the graph JSON (the schema
+`--export-json` emits) and lays it out itself. Only `nodes` (`id`, `kind`, `label`)
+and `edges` (`source`, `target`) are required; `degree`, `x`, `y`, `weight`, and
+`kind` are optional and computed/defaulted. Node ids must be `0..n` in order. A
+trailing path (`climdg --graph - <ROOT>`) sets the root used to open notes in `$EDITOR`.
+Piping the graph in on stdin stays interactive — keys are read from `/dev/tty`.
 
 On a real terminal with no `--export-*`, climdg opens the TUI. When stdout is
 piped/redirected it prints a text summary instead (node/edge counts, top hubs,
