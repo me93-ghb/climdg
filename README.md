@@ -52,7 +52,8 @@ With `--graph`, climdg does not walk a vault: it reads the graph JSON (the schem
 and `edges` (`source`, `target`) are required; `degree`, `x`, `y`, `weight`, and
 `kind` are optional and computed/defaulted. Node ids must be `0..n` in order. A
 trailing path (`climdg --graph - <ROOT>`) sets the root used to open notes in `$EDITOR`.
-Piping the graph in on stdin stays interactive — keys are read from `/dev/tty`.
+Piping the graph in on stdin stays interactive: the graph is read from the pipe, then
+the terminal is reattached to stdin for key input.
 
 On a real terminal with no `--export-*`, climdg opens the TUI. When stdout is
 piped/redirected it prints a text summary instead (node/edge counts, top hubs,

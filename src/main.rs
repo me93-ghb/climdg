@@ -132,8 +132,12 @@ fn main() -> ExitCode {
     if headless {
         summary(&g, &vault_display, true);
     } else if std::io::stdout().is_terminal() {
-        // A fed graph arrives on stdin; the TUI still reads keys from /dev/tty
-        // (crossterm), so `--graph -` stays interactive (the fzf pattern).
+        // A graph fed on stdin left fd 0 as a spent pipe; put the terminal (stdout,
+        // a verified tty here) back on fd 0 so the key reader has a tty to read.
+        #[cfg(unix)]
+        if cli.graph.as_deref() == Some("-") {
+            reattach_stdin_to_terminal();
+        }
         let colors = match cli.color {
             ColorMode::Always => true,
             ColorMode::Never => false,
@@ -209,6 +213,19 @@ fn read_source(src: &str) -> std::io::Result<String> {
     } else {
         std::fs::read_to_string(src)
     }
+}
+
+/// Re-point stdin (fd 0) at the terminal after a graph was piped in, so the TUI's
+/// key reader has a tty on fd 0. crossterm reads keys from fd 0 when it is a tty and
+/// otherwise opens `/dev/tty` itself — but that fallback fails to register the event
+/// reader on some setups ("Failed to initialize input reader"). We only get here on
+/// the interactive path, where stdout is already a verified tty, so we duplicate it
+/// onto fd 0: same terminal, guaranteed registerable (it is the one we draw to).
+#[cfg(unix)]
+fn reattach_stdin_to_terminal() {
+    // SAFETY: dup2 copies the stdout tty onto STDIN_FILENO; both remain valid fds
+    // for the terminal. Only reached when stdout.is_terminal() already held.
+    let _ = unsafe { libc::dup2(libc::STDOUT_FILENO, libc::STDIN_FILENO) };
 }
 
 fn write_out(dest: &str, content: &str) -> std::io::Result<()> {
