@@ -7,7 +7,7 @@ use crate::graph::{Edge, Graph, Node, NodeKind};
 use crate::layout::{layout, LayoutParams};
 use ratatui::{
     crossterm::{
-        event::{self, Event, KeyCode, KeyModifiers},
+        event::{self, Event, KeyCode, KeyEvent, KeyModifiers},
         execute,
         terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
     },
@@ -23,7 +23,7 @@ use ratatui::{
 };
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Clone, Copy)]
@@ -84,14 +84,257 @@ pub struct ViewerOpts {
     pub cell_aspect: Option<f64>, // None => auto-detect, fall back to 2.0
 }
 
-/// Take over the terminal, draw the graph, and run the navigation loop.
-/// `master` is the whole-vault graph; ego views are always cut from it.
+/// A note the viewer asks the host to act on, returned by [`GraphView::handle_key`].
+/// The host decides what "open" means: the `climdg` binary opens it in `$EDITOR`, an
+/// embedding app opens it through its own door.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ViewEvent {
+    /// The user asked to quit (`q` / Ctrl-C).
+    Quit,
+    /// The user asked to open this note (a vault-relative path).
+    Open(String),
+}
+
+/// An embeddable graph viewer: it owns the graph, the drill stack, and the
+/// interaction mode, and knows how to draw itself into an arbitrary `Rect` and
+/// process one key. It owns no terminal setup and no event loop, so a host can
+/// render it inside its own draw and drive it from its own input loop. [`run`] is
+/// the standalone full-screen driver built on top of it.
+pub struct GraphView {
+    master: Graph,
+    root: PathBuf,
+    opts: ViewerOpts,
+    cell_aspect: f64,
+    vault_display: String,
+    stack: Vec<View>,
+    mode: Mode,
+    matches: Vec<usize>, // last search results (current-view indices), for n/N
+    match_idx: usize,
+    saved_focus: usize, // focus to restore if a search is cancelled
+}
+
+impl GraphView {
+    /// Wrap an already-laid-out graph. `root` is used only to read note bodies for
+    /// the preview and to label the view.
+    pub fn new(master: Graph, root: PathBuf, opts: ViewerOpts) -> GraphView {
+        let cell_aspect = resolve_cell_aspect(opts.cell_aspect);
+        let vault_display = root.display().to_string();
+        let stack = vec![root_view(&master)];
+        GraphView {
+            master,
+            root,
+            opts,
+            cell_aspect,
+            vault_display,
+            stack,
+            mode: Mode::Normal,
+            matches: Vec::new(),
+            match_idx: 0,
+            saved_focus: 0,
+        }
+    }
+
+    /// Build a viewer from a prebuilt graph JSON (the schema `--export-json` emits):
+    /// parse, validate, recompute degrees, lay it out, then wrap it. This is the seam
+    /// a host uses to supply its own model instead of a walked vault dir.
+    pub fn from_graph_json(
+        json: &str,
+        root: PathBuf,
+        opts: ViewerOpts,
+    ) -> Result<GraphView, String> {
+        let mut g = Graph::from_json(json).map_err(|e| format!("invalid graph JSON: {e}"))?;
+        g.validate()?;
+        g.recompute_degrees();
+        layout(
+            &mut g,
+            &LayoutParams {
+                seed: opts.seed,
+                iterations: 500,
+                ..Default::default()
+            },
+        );
+        Ok(GraphView::new(g, root, opts))
+    }
+
+    /// The root the viewer resolves note paths against (a host opening a note needs it).
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Draw the viewer into `area` of `frame`. The preview pane and help overlay lay
+    /// themselves out inside `area`, so it composes cleanly in a host's cell.
+    pub fn render(&self, frame: &mut Frame, area: Rect) {
+        let v = self.stack.last().expect("stack is never empty");
+        ui(
+            frame,
+            area,
+            &v.graph,
+            &self.vault_display,
+            v.focus,
+            self.stack.len(),
+            &self.mode,
+            self.matches.len(),
+            self.opts.colors,
+            self.cell_aspect,
+        );
+    }
+
+    /// Process one key, mutating the view. Returns an event the host must act on
+    /// (open a note, or quit); `None` when the key was handled internally.
+    pub fn handle_key(&mut self, k: KeyEvent) -> Option<ViewEvent> {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        // Ctrl-C always quits, even mid-search.
+        if k.code == KeyCode::Char('c') && ctrl {
+            return Some(ViewEvent::Quit);
+        }
+        let mut transition: Option<Mode> = None;
+        let mut event: Option<ViewEvent> = None;
+        // Take the mode out so its data can be mutated alongside the other fields.
+        let mut mode = std::mem::replace(&mut self.mode, Mode::Normal);
+        match &mut mode {
+            Mode::Normal => match k.code {
+                KeyCode::Char('q') => event = Some(ViewEvent::Quit),
+                KeyCode::Char('h') | KeyCode::Left => move_focus(&mut self.stack, Dir::Left),
+                KeyCode::Char('j') | KeyCode::Down => move_focus(&mut self.stack, Dir::Down),
+                KeyCode::Char('k') | KeyCode::Up => move_focus(&mut self.stack, Dir::Up),
+                KeyCode::Char('l') | KeyCode::Right => move_focus(&mut self.stack, Dir::Right),
+                KeyCode::Char(' ') => {
+                    transition = Some(Mode::Preview(load_preview(
+                        &self.root,
+                        current_node(&self.stack),
+                    )));
+                }
+                KeyCode::Char('e') => {
+                    if let Some(rel) = current_node(&self.stack).path.clone() {
+                        event = Some(ViewEvent::Open(rel));
+                    }
+                }
+                KeyCode::Enter | KeyCode::Char('o') => {
+                    let center = {
+                        let v = self.stack.last().expect("stack is never empty");
+                        v.to_master[v.focus]
+                    };
+                    self.stack.push(ego_view(
+                        &self.master,
+                        center,
+                        self.opts.ego_hops,
+                        self.opts.seed,
+                    ));
+                    self.matches.clear(); // indices no longer valid in the new view
+                }
+                KeyCode::Char('O') | KeyCode::Backspace => {
+                    if self.stack.len() > 1 {
+                        self.stack.pop();
+                        self.matches.clear();
+                    }
+                }
+                KeyCode::Char('/') => {
+                    self.saved_focus = self.stack.last().expect("stack is never empty").focus;
+                    self.matches.clear();
+                    transition = Some(Mode::Search(String::new()));
+                }
+                KeyCode::Char('n') => {
+                    jump_match(&mut self.stack, &self.matches, &mut self.match_idx, 1)
+                }
+                KeyCode::Char('N') => {
+                    jump_match(&mut self.stack, &self.matches, &mut self.match_idx, -1)
+                }
+                KeyCode::Char('?') => transition = Some(Mode::Help),
+                _ => {}
+            },
+            Mode::Preview(p) => match k.code {
+                KeyCode::Char('q') => event = Some(ViewEvent::Quit),
+                KeyCode::Char(' ') | KeyCode::Esc => transition = Some(Mode::Normal),
+                KeyCode::Char('j') | KeyCode::Down => p.scroll = (p.scroll + 1).min(p.max_scroll()),
+                KeyCode::Char('k') | KeyCode::Up => p.scroll = p.scroll.saturating_sub(1),
+                KeyCode::Char('d') if ctrl => p.scroll = (p.scroll + 10).min(p.max_scroll()),
+                KeyCode::Char('u') if ctrl => p.scroll = p.scroll.saturating_sub(10),
+                KeyCode::Char('e') => {
+                    if let Some(rel) = current_node(&self.stack).path.clone() {
+                        event = Some(ViewEvent::Open(rel));
+                    }
+                }
+                _ => {}
+            },
+            // Incremental fuzzy finder: focus tracks the best match live as you type.
+            Mode::Search(query) => match k.code {
+                KeyCode::Esc => {
+                    set_focus(&mut self.stack, self.saved_focus); // cancel: restore
+                    self.matches.clear();
+                    transition = Some(Mode::Normal);
+                }
+                KeyCode::Enter => {
+                    self.match_idx = 0;
+                    transition = Some(Mode::Normal); // commit: keep matches for n/N
+                }
+                KeyCode::Backspace => {
+                    query.pop();
+                    self.matches = search(
+                        &self.stack.last().expect("stack is never empty").graph,
+                        query,
+                    );
+                    apply_top_match(&mut self.stack, &self.matches);
+                }
+                KeyCode::Char(c) => {
+                    query.push(c);
+                    self.matches = search(
+                        &self.stack.last().expect("stack is never empty").graph,
+                        query,
+                    );
+                    apply_top_match(&mut self.stack, &self.matches);
+                }
+                _ => {}
+            },
+            // Help overlay: q/Ctrl-C quit, any other key dismisses.
+            Mode::Help => match k.code {
+                KeyCode::Char('q') => event = Some(ViewEvent::Quit),
+                _ => transition = Some(Mode::Normal),
+            },
+        }
+        self.mode = transition.unwrap_or(mode);
+        event
+    }
+
+    /// After a host opens the focused note, refresh the preview if it is showing (the
+    /// file may have changed). A no-op outside preview mode.
+    pub fn reload_preview(&mut self) {
+        if matches!(self.mode, Mode::Preview(_)) {
+            self.mode = Mode::Preview(load_preview(&self.root, current_node(&self.stack)));
+        }
+    }
+}
+
+/// Take over the terminal and run the standalone navigation loop over a [`GraphView`].
+/// `master` is the whole-vault graph (already laid out); ego views are cut from it.
 pub fn run(master: &Graph, vault: &Path, opts: ViewerOpts) -> io::Result<()> {
-    let cell_aspect = resolve_cell_aspect(opts.cell_aspect);
+    let mut view = GraphView::new(master.clone(), vault.to_path_buf(), opts);
     let mut terminal = ratatui::init(); // raw mode + alt screen + panic-restore hook
-    let result = event_loop(&mut terminal, master, vault, &opts, cell_aspect);
+    let result = drive(&mut terminal, &mut view);
     ratatui::restore();
     result
+}
+
+/// The standalone input loop: draw, read a key, act on what the view reports —
+/// opening notes in `$EDITOR` here (an embedding host opens them its own way).
+fn drive(terminal: &mut DefaultTerminal, view: &mut GraphView) -> io::Result<()> {
+    loop {
+        terminal.draw(|f| {
+            let area = f.area();
+            view.render(f, area);
+        })?;
+        let Event::Key(k) = event::read()? else {
+            continue;
+        };
+        match view.handle_key(k) {
+            Some(ViewEvent::Quit) => return Ok(()),
+            Some(ViewEvent::Open(rel)) => {
+                let root = view.root().to_path_buf();
+                edit_file(terminal, &root, &rel)?;
+                view.reload_preview();
+            }
+            None => {}
+        }
+    }
 }
 
 /// Cell height/width ratio (≈2.0). Use the override, else the terminal's reported
@@ -110,141 +353,6 @@ fn resolve_cell_aspect(override_: Option<f64>) -> f64 {
         }
     }
     2.0 // 1:2 default when the terminal doesn't report pixel size
-}
-
-fn event_loop(
-    terminal: &mut DefaultTerminal,
-    master: &Graph,
-    vault: &Path,
-    opts: &ViewerOpts,
-    cell_aspect: f64,
-) -> io::Result<()> {
-    let vault_display = vault.display().to_string();
-    let mut stack: Vec<View> = vec![root_view(master)];
-    let mut mode = Mode::Normal;
-    let mut matches: Vec<usize> = Vec::new(); // last search results, current-view indices (for n/N)
-    let mut match_idx = 0usize;
-    let mut saved_focus = 0usize; // focus to restore if a search is cancelled
-
-    loop {
-        {
-            let v = stack.last().expect("stack is never empty");
-            terminal.draw(|f| {
-                ui(
-                    f,
-                    &v.graph,
-                    &vault_display,
-                    v.focus,
-                    stack.len(),
-                    &mode,
-                    matches.len(),
-                    opts.colors,
-                    cell_aspect,
-                )
-            })?;
-        }
-        let Event::Key(k) = event::read()? else {
-            continue;
-        };
-        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-
-        // Ctrl-C always quits, even mid-search.
-        if k.code == KeyCode::Char('c') && ctrl {
-            return Ok(());
-        }
-
-        let mut transition: Option<Mode> = None;
-        match &mut mode {
-            Mode::Normal => match k.code {
-                KeyCode::Char('q') => return Ok(()),
-                KeyCode::Char('h') | KeyCode::Left => move_focus(&mut stack, Dir::Left),
-                KeyCode::Char('j') | KeyCode::Down => move_focus(&mut stack, Dir::Down),
-                KeyCode::Char('k') | KeyCode::Up => move_focus(&mut stack, Dir::Up),
-                KeyCode::Char('l') | KeyCode::Right => move_focus(&mut stack, Dir::Right),
-                KeyCode::Char(' ') => {
-                    transition = Some(Mode::Preview(load_preview(vault, current_node(&stack))));
-                }
-                KeyCode::Char('e') => {
-                    let rel = current_node(&stack).path.clone();
-                    if let Some(rel) = rel {
-                        edit_file(terminal, vault, &rel)?;
-                    }
-                }
-                KeyCode::Enter | KeyCode::Char('o') => {
-                    let v = stack.last().expect("stack is never empty");
-                    stack.push(ego_view(
-                        master,
-                        v.to_master[v.focus],
-                        opts.ego_hops,
-                        opts.seed,
-                    ));
-                    matches.clear(); // indices no longer valid in the new view
-                }
-                KeyCode::Char('O') | KeyCode::Backspace => {
-                    if stack.len() > 1 {
-                        stack.pop();
-                        matches.clear();
-                    }
-                }
-                KeyCode::Char('/') => {
-                    saved_focus = stack.last().expect("stack is never empty").focus;
-                    matches.clear();
-                    transition = Some(Mode::Search(String::new()));
-                }
-                KeyCode::Char('n') => jump_match(&mut stack, &matches, &mut match_idx, 1),
-                KeyCode::Char('N') => jump_match(&mut stack, &matches, &mut match_idx, -1),
-                KeyCode::Char('?') => transition = Some(Mode::Help),
-                _ => {}
-            },
-            Mode::Preview(p) => match k.code {
-                KeyCode::Char('q') => return Ok(()),
-                KeyCode::Char(' ') | KeyCode::Esc => transition = Some(Mode::Normal),
-                KeyCode::Char('j') | KeyCode::Down => p.scroll = (p.scroll + 1).min(p.max_scroll()),
-                KeyCode::Char('k') | KeyCode::Up => p.scroll = p.scroll.saturating_sub(1),
-                KeyCode::Char('d') if ctrl => p.scroll = (p.scroll + 10).min(p.max_scroll()),
-                KeyCode::Char('u') if ctrl => p.scroll = p.scroll.saturating_sub(10),
-                KeyCode::Char('e') => {
-                    let rel = current_node(&stack).path.clone();
-                    if let Some(rel) = rel {
-                        edit_file(terminal, vault, &rel)?;
-                        *p = load_preview(vault, current_node(&stack));
-                    }
-                }
-                _ => {}
-            },
-            // Incremental fuzzy finder: focus tracks the best match live as you type.
-            Mode::Search(query) => match k.code {
-                KeyCode::Esc => {
-                    set_focus(&mut stack, saved_focus); // cancel: restore where we were
-                    matches.clear();
-                    transition = Some(Mode::Normal);
-                }
-                KeyCode::Enter => {
-                    match_idx = 0;
-                    transition = Some(Mode::Normal); // commit: keep matches for n/N
-                }
-                KeyCode::Backspace => {
-                    query.pop();
-                    matches = search(&stack.last().expect("stack is never empty").graph, query);
-                    apply_top_match(&mut stack, &matches);
-                }
-                KeyCode::Char(c) => {
-                    query.push(c);
-                    matches = search(&stack.last().expect("stack is never empty").graph, query);
-                    apply_top_match(&mut stack, &matches);
-                }
-                _ => {}
-            },
-            // Help overlay: q/Ctrl-C quit, any other key dismisses.
-            Mode::Help => match k.code {
-                KeyCode::Char('q') => return Ok(()),
-                _ => transition = Some(Mode::Normal),
-            },
-        }
-        if let Some(m) = transition {
-            mode = m;
-        }
-    }
 }
 
 fn set_focus(stack: &mut [View], focus: usize) {
@@ -506,6 +614,7 @@ fn neighbors_of(graph: &Graph, focus: usize) -> HashSet<usize> {
 #[allow(clippy::too_many_arguments)]
 fn ui(
     frame: &mut Frame,
+    area: Rect,
     graph: &Graph,
     vault: &str,
     focus: usize,
@@ -515,8 +624,7 @@ fn ui(
     colors: bool,
     cell_aspect: f64,
 ) {
-    let [main, status] =
-        Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(frame.area());
+    let [main, status] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
 
     // Preview open => graph shares the row with a right-hand pane.
     let graph_area = if let Mode::Preview(p) = mode {
@@ -762,6 +870,45 @@ mod tests {
         )
     }
 
+    fn embed_opts() -> ViewerOpts {
+        ViewerOpts {
+            ego_hops: 1,
+            seed: 42,
+            colors: true,
+            cell_aspect: Some(2.0),
+        }
+    }
+
+    fn press(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    /// The embed API end to end: build from the export-json schema, draw into a
+    /// sub-rect (not the whole frame), and report Open/Quit from keys.
+    #[test]
+    fn graph_view_embeds_from_json_renders_into_a_subrect_and_reports_events() {
+        let json = star().to_json();
+        let mut view = GraphView::from_graph_json(&json, PathBuf::from("."), embed_opts()).unwrap();
+
+        // Draw into a cell inside an 80x24 screen — proves it honours the given area.
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| view.render(f, Rect::new(20, 2, 40, 18)))
+            .unwrap();
+
+        // Focus starts at the hub (a note with a path), so `e` asks to open it.
+        match view.handle_key(press('e')) {
+            Some(ViewEvent::Open(rel)) => assert!(rel.ends_with(".md"), "opened {rel}"),
+            other => panic!("e should open a note, got {other:?}"),
+        }
+        // Navigation is internal (no event); q quits.
+        assert_eq!(
+            view.handle_key(press('o')),
+            None,
+            "drill-in is handled internally"
+        );
+        assert_eq!(view.handle_key(press('q')), Some(ViewEvent::Quit));
+    }
+
     #[test]
     fn focus_starts_at_hub() {
         let g = star();
@@ -798,8 +945,22 @@ mod tests {
         layout(&mut g, &LayoutParams::default());
         let focus = most_connected(&g);
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| ui(f, &g, "test-vault", focus, 1, &Mode::Normal, 0, true, 2.0))
-            .unwrap();
+        term.draw(|f| {
+            let a = f.area();
+            ui(
+                f,
+                a,
+                &g,
+                "test-vault",
+                focus,
+                1,
+                &Mode::Normal,
+                0,
+                true,
+                2.0,
+            );
+        })
+        .unwrap();
         let content: String = term
             .backend()
             .buffer()
@@ -825,8 +986,11 @@ mod tests {
         let mut g = star();
         layout(&mut g, &LayoutParams::default());
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| ui(f, &g, "test-vault", 0, 1, &Mode::Help, 0, true, 2.0))
-            .unwrap();
+        term.draw(|f| {
+            let a = f.area();
+            ui(f, a, &g, "test-vault", 0, 1, &Mode::Help, 0, true, 2.0);
+        })
+        .unwrap();
         let content: String = term
             .backend()
             .buffer()
@@ -847,8 +1011,11 @@ mod tests {
         layout(&mut g, &LayoutParams::default());
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
         // colors=false must not panic and still draw the graph
-        term.draw(|f| ui(f, &g, "test-vault", 0, 1, &Mode::Normal, 0, false, 2.0))
-            .unwrap();
+        term.draw(|f| {
+            let a = f.area();
+            ui(f, a, &g, "test-vault", 0, 1, &Mode::Normal, 0, false, 2.0);
+        })
+        .unwrap();
         let content: String = term
             .backend()
             .buffer()
@@ -888,8 +1055,11 @@ mod tests {
             scroll: 0,
         });
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| ui(f, &g, "test-vault", 0, 1, &mode, 0, true, 2.0))
-            .unwrap();
+        term.draw(|f| {
+            let a = f.area();
+            ui(f, a, &g, "test-vault", 0, 1, &mode, 0, true, 2.0);
+        })
+        .unwrap();
         let content: String = term
             .backend()
             .buffer()
@@ -913,8 +1083,11 @@ mod tests {
         layout(&mut g, &LayoutParams::default());
         let mode = Mode::Search("ab".to_string());
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| ui(f, &g, "test-vault", 0, 1, &mode, 3, true, 2.0))
-            .unwrap();
+        term.draw(|f| {
+            let a = f.area();
+            ui(f, a, &g, "test-vault", 0, 1, &mode, 3, true, 2.0);
+        })
+        .unwrap();
         let content: String = term
             .backend()
             .buffer()

@@ -2,13 +2,9 @@
 //! directory, or read a prebuilt one on stdin (`--graph -`) so another tool can
 //! supply its own model; lay it out, then render/navigate it (or export it headless).
 
-mod graph;
-mod layout;
-mod parse;
-mod tui;
-
 use clap::{Parser, ValueEnum};
-use graph::{BuildOpts, Graph, NodeKind};
+use climdg::graph::{self, BuildOpts, Graph, NodeKind};
+use climdg::{layout, parse, tui};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
