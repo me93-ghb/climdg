@@ -82,6 +82,36 @@ pub struct ViewerOpts {
     pub seed: u64,
     pub colors: bool,             // false => NO_COLOR / --color never: monochrome
     pub cell_aspect: Option<f64>, // None => auto-detect, fall back to 2.0
+    pub palette: Palette,         // the graph's colours (a host can supply its own theme)
+}
+
+/// The colours the graph draws with. `Default` is climdg's built-in scheme; a caller
+/// can override any field, or a host can supply a whole palette to match its own
+/// theme. Ignored under `colors: false` (monochrome). climdg picks the colours from
+/// whatever it is given — it never learns where they came from.
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub focus: Color,      // the focused node (and its label)
+    pub neighbor: Color,   // nodes adjacent to focus (and their labels)
+    pub note: Color,       // a note node
+    pub tag: Color,        // a tag node
+    pub ghost: Color,      // a dangling-link node
+    pub edge: Color,       // an edge not touching focus
+    pub focus_edge: Color, // an edge incident to focus
+}
+
+impl Default for Palette {
+    fn default() -> Palette {
+        Palette {
+            focus: Color::White,
+            neighbor: Color::LightYellow,
+            note: Color::Cyan,
+            tag: Color::Magenta,
+            ghost: Color::DarkGray,
+            edge: Color::DarkGray,
+            focus_edge: Color::Yellow,
+        }
+    }
 }
 
 /// A note the viewer asks the host to act on, returned by [`GraphView::handle_key`].
@@ -176,6 +206,7 @@ impl GraphView {
             self.matches.len(),
             self.opts.colors,
             self.cell_aspect,
+            self.opts.palette,
         );
     }
 
@@ -623,6 +654,7 @@ fn ui(
     match_count: usize,
     colors: bool,
     cell_aspect: f64,
+    palette: Palette,
 ) {
     let [main, status] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
 
@@ -660,7 +692,7 @@ fn ui(
                     y1: a.y,
                     x2: b.x,
                     y2: b.y,
-                    color: edge_color(colors, touches),
+                    color: edge_color(palette, colors, touches),
                 });
             }
             ctx.layer(); // nodes over edges
@@ -675,11 +707,11 @@ fn ui(
                     x: n.x,
                     y: n.y,
                     radius: r,
-                    color: node_color(colors, n.kind, is_focus, neighbors.contains(&n.id)),
+                    color: node_color(palette, colors, n.kind, is_focus, neighbors.contains(&n.id)),
                 });
             }
             ctx.layer(); // labels over nodes
-            for (n, color) in label_set(graph, focus, &neighbors) {
+            for (n, color) in label_set(graph, focus, &neighbors, palette) {
                 ctx.print(
                     n.x,
                     n.y + radius(n.degree) + 0.03,
@@ -766,30 +798,36 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
 }
 
 /// Edge color, honoring monochrome mode. Focus-incident edges read brighter.
-fn edge_color(colors: bool, touches_focus: bool) -> Color {
+fn edge_color(palette: Palette, colors: bool, touches_focus: bool) -> Color {
     if !colors {
         Color::Reset
     } else if touches_focus {
-        Color::Yellow
+        palette.focus_edge
     } else {
-        Color::DarkGray
+        palette.edge
     }
 }
 
 /// Node color by role/kind, honoring monochrome mode (focus stays distinct via size + label).
-fn node_color(colors: bool, kind: NodeKind, is_focus: bool, is_neighbor: bool) -> Color {
+fn node_color(
+    palette: Palette,
+    colors: bool,
+    kind: NodeKind,
+    is_focus: bool,
+    is_neighbor: bool,
+) -> Color {
     if !colors {
         return Color::Reset;
     }
     if is_focus {
-        Color::White
+        palette.focus
     } else if is_neighbor {
-        Color::LightYellow
+        palette.neighbor
     } else {
         match kind {
-            NodeKind::Note => Color::Cyan,
-            NodeKind::Tag => Color::Magenta,
-            NodeKind::Ghost => Color::DarkGray,
+            NodeKind::Note => palette.note,
+            NodeKind::Tag => palette.tag,
+            NodeKind::Ghost => palette.ghost,
         }
     }
 }
@@ -800,12 +838,13 @@ fn label_set<'a>(
     graph: &'a Graph,
     focus: usize,
     neighbors: &HashSet<usize>,
+    palette: Palette,
 ) -> Vec<(&'a Node, Color)> {
     let mut out = Vec::new();
     let Some(f) = graph.nodes.get(focus) else {
         return out;
     };
-    out.push((f, Color::White));
+    out.push((f, palette.focus));
 
     let mut near: Vec<&Node> = neighbors
         .iter()
@@ -818,7 +857,7 @@ fn label_set<'a>(
         da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
     });
     near.truncate(12);
-    out.extend(near.into_iter().map(|n| (n, Color::LightYellow)));
+    out.extend(near.into_iter().map(|n| (n, palette.neighbor)));
     out
 }
 
@@ -876,7 +915,32 @@ mod tests {
             seed: 42,
             colors: true,
             cell_aspect: Some(2.0),
+            palette: Palette::default(),
         }
+    }
+
+    #[test]
+    fn palette_threads_through_the_colour_helpers() {
+        let p = Palette {
+            focus_edge: Color::Red,
+            note: Color::Blue,
+            ..Palette::default()
+        };
+        assert_eq!(
+            edge_color(p, true, true),
+            Color::Red,
+            "focus edge uses the palette"
+        );
+        assert_eq!(
+            node_color(p, true, NodeKind::Note, false, false),
+            Color::Blue
+        );
+        // Monochrome still overrides the palette.
+        assert_eq!(
+            node_color(p, false, NodeKind::Note, false, false),
+            Color::Reset
+        );
+        assert_eq!(edge_color(p, false, true), Color::Reset);
     }
 
     fn press(c: char) -> KeyEvent {
@@ -958,6 +1022,7 @@ mod tests {
                 0,
                 true,
                 2.0,
+                Palette::default(),
             );
         })
         .unwrap();
@@ -988,7 +1053,19 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
         term.draw(|f| {
             let a = f.area();
-            ui(f, a, &g, "test-vault", 0, 1, &Mode::Help, 0, true, 2.0);
+            ui(
+                f,
+                a,
+                &g,
+                "test-vault",
+                0,
+                1,
+                &Mode::Help,
+                0,
+                true,
+                2.0,
+                Palette::default(),
+            );
         })
         .unwrap();
         let content: String = term
@@ -1013,7 +1090,19 @@ mod tests {
         // colors=false must not panic and still draw the graph
         term.draw(|f| {
             let a = f.area();
-            ui(f, a, &g, "test-vault", 0, 1, &Mode::Normal, 0, false, 2.0);
+            ui(
+                f,
+                a,
+                &g,
+                "test-vault",
+                0,
+                1,
+                &Mode::Normal,
+                0,
+                false,
+                2.0,
+                Palette::default(),
+            );
         })
         .unwrap();
         let content: String = term
@@ -1057,7 +1146,19 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
         term.draw(|f| {
             let a = f.area();
-            ui(f, a, &g, "test-vault", 0, 1, &mode, 0, true, 2.0);
+            ui(
+                f,
+                a,
+                &g,
+                "test-vault",
+                0,
+                1,
+                &mode,
+                0,
+                true,
+                2.0,
+                Palette::default(),
+            );
         })
         .unwrap();
         let content: String = term
@@ -1085,7 +1186,19 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
         term.draw(|f| {
             let a = f.area();
-            ui(f, a, &g, "test-vault", 0, 1, &mode, 3, true, 2.0);
+            ui(
+                f,
+                a,
+                &g,
+                "test-vault",
+                0,
+                1,
+                &mode,
+                3,
+                true,
+                2.0,
+                Palette::default(),
+            );
         })
         .unwrap();
         let content: String = term

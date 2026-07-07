@@ -145,6 +145,7 @@ fn main() -> ExitCode {
             seed: cli.seed,
             colors,
             cell_aspect: cli.cell_aspect,
+            palette: tui::Palette::default(),
         };
         if let Err(e) = tui::run(&g, &root, opts) {
             eprintln!("error: {e}");
