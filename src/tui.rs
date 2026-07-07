@@ -715,7 +715,11 @@ fn ui(
                 ctx.print(
                     n.x,
                     n.y + radius(n.degree) + 0.03,
-                    Line::from(n.label.clone()).fg(if colors { color } else { Color::Reset }),
+                    Line::from(truncate_label(&n.label, 14)).fg(if colors {
+                        color
+                    } else {
+                        Color::Reset
+                    }),
                 );
             }
         });
@@ -856,7 +860,8 @@ fn label_set<'a>(
         let db = (b.x - f.x).hypot(b.y - f.y);
         da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
     });
-    near.truncate(12);
+    // A handful of nearest labels keeps a dense graph readable; more just collide.
+    near.truncate(6);
     out.extend(near.into_iter().map(|n| (n, palette.neighbor)));
     out
 }
@@ -877,6 +882,17 @@ fn bounds(area: Rect, cell_aspect: f64) -> (f64, f64) {
 /// Node radius in data units, log-ish so hubs don't dwarf everything.
 fn radius(degree: usize) -> f64 {
     0.02 + 0.013 * (degree as f64).sqrt()
+}
+
+/// Shorten an over-long label to `max` display chars with an ellipsis, so labels
+/// don't run into each other on a dense graph.
+fn truncate_label(label: &str, max: usize) -> String {
+    if label.chars().count() <= max {
+        label.to_string()
+    } else {
+        let keep: String = label.chars().take(max.saturating_sub(1)).collect();
+        format!("{keep}…")
+    }
 }
 
 #[cfg(test)]
@@ -941,6 +957,13 @@ mod tests {
             Color::Reset
         );
         assert_eq!(edge_color(p, false, true), Color::Reset);
+    }
+
+    #[test]
+    fn truncate_label_ellipsizes_only_when_too_long() {
+        assert_eq!(truncate_label("Emulsions", 14), "Emulsions");
+        assert_eq!(truncate_label("Caramelized Onions", 14), "Caramelized O…");
+        assert_eq!(truncate_label("short", 3), "sh…");
     }
 
     fn press(c: char) -> KeyEvent {
