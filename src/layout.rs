@@ -1,6 +1,6 @@
 //! Force-directed layout: Coulomb repulsion + Hooke springs + gravity + cooling.
-//! Naive O(n²) repulsion — fine to ~2k nodes.
-//! O(n²) repulsion; add a Barnes–Hut quadtree (θ≈0.8) only past ~2k nodes.
+//! Repulsion is a naive O(n²) all-pairs pass — fine to ~2k nodes; past that, a
+//! Barnes–Hut quadtree (θ≈0.8) is the standard next step.
 
 use crate::graph::Graph;
 
@@ -14,7 +14,8 @@ pub struct LayoutParams {
 
 impl Default for LayoutParams {
     fn default() -> Self {
-        // tuning constants live here, not in a config file — promote to TOML in phase 8.
+        // Tuned by hand against real vaults; exposed via --seed/--iterations rather
+        // than a config file, since nothing else has needed overriding yet.
         LayoutParams {
             seed: 42,
             iterations: 500,

@@ -30,7 +30,7 @@ climdg ~/notes
 
 ```sh
 # from source (requires Rust 1.82+)
-git clone https://github.com/<you>/climdg
+git clone https://github.com/me93-ghb/climdg
 cd climdg
 cargo install --path .
 ```

@@ -1,7 +1,10 @@
-//! Phase 4: static render + focus and spatial navigation.
+//! The terminal viewer: Braille render, focus, and modal navigation.
+//!
 //! One focused node (starts at the most-connected hub); hjkl moves focus to the
 //! nearest node within a 45° cone. Focus + neighbors are highlighted and labeled;
-//! focus-incident edges are brightened, the rest faded. No drill-in yet (phase 5).
+//! focus-incident edges are brightened, the rest faded. `o` drills into the focused
+//! node's ego-graph and `O` back out, via a stack of views cut from the master graph.
+//! Also here: the preview pane, incremental fuzzy search, and the help overlay.
 
 use crate::graph::{Edge, Graph, Node, NodeKind};
 use crate::layout::{layout, LayoutParams};

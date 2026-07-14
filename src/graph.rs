@@ -66,7 +66,7 @@ pub struct BuildOpts {
     pub embeds: bool,
 }
 
-/// Resolves a wikilink/markdown target to a vault-relative path per spec §4.2:
+/// Resolves a wikilink/markdown target to a vault-relative path, trying in order:
 /// strip-ext exact path -> unique basename -> case-insensitive basename.
 struct Resolver<'a> {
     rel_set: HashMap<&'a str, ()>,

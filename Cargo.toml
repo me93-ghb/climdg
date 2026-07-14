@@ -6,7 +6,7 @@ rust-version = "1.82"
 description = "An Obsidian-style markdown link-graph viewer for the terminal, with vim-flavored navigation."
 license = "MIT"
 readme = "README.md"
-# repository = "https://github.com/<you>/climdg"   # set before `cargo publish`
+repository = "https://github.com/me93-ghb/climdg"
 keywords = ["tui", "graph", "markdown", "notes", "obsidian"]
 categories = ["command-line-utilities", "visualization"]
 

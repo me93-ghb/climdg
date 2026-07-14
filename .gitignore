@@ -2,3 +2,6 @@
 
 # local-only design notes, scratch, and private planning — never published
 /private/
+
+# local agent/tool config — untracked, and cargo package would otherwise ship it
+/.serena/
