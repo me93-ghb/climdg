@@ -681,6 +681,7 @@ fn ui(
 
     let neighbors = neighbors_of(graph, focus);
     let (xh, yh) = bounds(graph_area, cell_aspect);
+    let max_label = max_label_width(graph_area.width);
     let canvas = Canvas::default()
         .marker(Marker::Braille)
         .x_bounds([-xh, xh])
@@ -718,7 +719,7 @@ fn ui(
                 ctx.print(
                     n.x,
                     n.y + radius(n.degree) + 0.03,
-                    Line::from(truncate_label(&n.label, 14)).fg(if colors {
+                    Line::from(truncate_label(&n.label, max_label)).fg(if colors {
                         color
                     } else {
                         Color::Reset
@@ -857,7 +858,6 @@ fn label_set<'a>(
         .iter()
         .filter_map(|&i| graph.nodes.get(i))
         .collect();
-    // cap at 12 nearest neighbor labels; raise if hubs need fuller labeling.
     near.sort_by(|a, b| {
         let da = (a.x - f.x).hypot(a.y - f.y);
         let db = (b.x - f.x).hypot(b.y - f.y);
@@ -885,6 +885,14 @@ fn bounds(area: Rect, cell_aspect: f64) -> (f64, f64) {
 /// Node radius in data units, log-ish so hubs don't dwarf everything.
 fn radius(degree: usize) -> f64 {
     0.02 + 0.013 * (degree as f64).sqrt()
+}
+
+/// Widest label the canvas can carry. A name may span a third of the graph before
+/// it starts sweeping across its neighbors; on a roomy terminal that leaves most
+/// note titles intact, and the floor keeps narrow terminals from ellipsizing every
+/// label down to an unreadable stub.
+fn max_label_width(area_width: u16) -> usize {
+    (area_width as usize / 3).max(14)
 }
 
 /// Shorten an over-long label to `max` display chars with an ellipsis, so labels
@@ -967,6 +975,19 @@ mod tests {
         assert_eq!(truncate_label("Emulsions", 14), "Emulsions");
         assert_eq!(truncate_label("Caramelized Onions", 14), "Caramelized O…");
         assert_eq!(truncate_label("short", 3), "sh…");
+    }
+
+    #[test]
+    fn label_width_scales_with_the_canvas_but_never_below_the_floor() {
+        // A roomy terminal shows a typical note title in full.
+        assert_eq!(max_label_width(160), 53);
+        assert_eq!(
+            truncate_label("Creaming Butter and Sugar", max_label_width(160)),
+            "Creaming Butter and Sugar"
+        );
+        // A narrow one falls back to the floor rather than a one-word stub.
+        assert_eq!(max_label_width(24), 14);
+        assert_eq!(max_label_width(0), 14);
     }
 
     fn press(c: char) -> KeyEvent {
