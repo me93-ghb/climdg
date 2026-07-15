@@ -12,7 +12,7 @@ jobs:
   check:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    # Windows is not yet supported — keep it visible but non-blocking (see README roadmap).
+    # Windows is not yet supported, so keep it visible but non-blocking (see README roadmap).
     continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
