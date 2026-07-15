@@ -3,6 +3,7 @@
 use crate::parse::ParsedFile;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::{Component, Path};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -272,8 +273,9 @@ impl Graph {
     }
 
     /// Reject a fed graph that would break the invariants the layout, renderer, and
-    /// exporter rely on: ids must be `0..n` in order, and every edge must reference a
-    /// node in range. This is a trust boundary — the JSON is external input.
+    /// exporter rely on: ids must be `0..n` in order, every edge must reference a
+    /// node in range, and every path must stay inside the vault.
+    /// This is a trust boundary — the JSON is external input.
     pub fn validate(&self) -> Result<(), String> {
         let n = self.nodes.len();
         for (i, node) in self.nodes.iter().enumerate() {
@@ -282,6 +284,24 @@ impl Graph {
                     "node at position {i} has id {} — ids must be 0..n in order",
                     node.id
                 ));
+            }
+            // The preview pane and $EDITOR open `vault.join(path)`, and `join` lets an
+            // absolute path discard the root entirely while `..` walks out of it. Either
+            // would let a fed graph read any file the user can, so refuse both here
+            // rather than at each opener.
+            if let Some(p) = &node.path {
+                let is_escaping = Path::new(p).components().any(|c| {
+                    matches!(
+                        c,
+                        Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                    )
+                });
+                if is_escaping {
+                    return Err(format!(
+                        "node {i} has path {p:?} — paths must stay inside the vault \
+                         (no absolute paths, no `..`)"
+                    ));
+                }
             }
         }
         for (j, e) in self.edges.iter().enumerate() {
@@ -569,5 +589,35 @@ mod tests {
         let json = r#"{"nodes":[{"id":3,"kind":"note","label":"A"}],"edges":[]}"#;
         let g = Graph::from_json(json).unwrap();
         assert!(g.validate().is_err(), "id 3 at position 0 must be rejected");
+    }
+
+    /// A fed graph names the files the preview pane and $EDITOR open. Left unchecked,
+    /// it could point at anything the user can read.
+    #[test]
+    fn validate_rejects_paths_that_escape_the_vault() {
+        for escape in [
+            "/etc/passwd",
+            "../outside/secret.txt",
+            "notes/../../outside/secret.txt",
+        ] {
+            let json = format!(
+                r#"{{"nodes":[{{"id":0,"kind":"note","label":"A","path":"{escape}"}}],"edges":[]}}"#
+            );
+            let g = Graph::from_json(&json).unwrap();
+            assert!(
+                g.validate().is_err(),
+                "path {escape:?} escapes the vault and must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_allows_ordinary_vault_relative_paths() {
+        let json = r#"{"nodes":[{"id":0,"kind":"note","label":"A","path":"Ingredients/Salt.md"}],"edges":[]}"#;
+        let g = Graph::from_json(json).unwrap();
+        assert!(
+            g.validate().is_ok(),
+            "a normal relative path must be allowed"
+        );
     }
 }
