@@ -91,7 +91,7 @@ pub struct ViewerOpts {
 /// The colours the graph draws with. `Default` is climdg's built-in scheme; a caller
 /// can override any field, or a host can supply a whole palette to match its own
 /// theme. Ignored under `colors: false` (monochrome). climdg picks the colours from
-/// whatever it is given — it never learns where they came from.
+/// whatever it is given; it never learns where they came from.
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub focus: Color,      // the focused node (and its label)
@@ -348,7 +348,7 @@ pub fn run(master: &Graph, vault: &Path, opts: ViewerOpts) -> io::Result<()> {
     result
 }
 
-/// The standalone input loop: draw, read a key, act on what the view reports —
+/// The standalone input loop: draw, read a key, act on what the view reports,
 /// opening notes in `$EDITOR` here (an embedding host opens them its own way).
 fn drive(terminal: &mut DefaultTerminal, view: &mut GraphView) -> io::Result<()> {
     loop {
@@ -469,8 +469,8 @@ fn load_preview(vault: &Path, node: &Node) -> Preview {
     let body = match (&node.path, node.kind) {
         (Some(rel), _) => std::fs::read_to_string(vault.join(rel))
             .unwrap_or_else(|e| format!("(could not read {rel}: {e})")),
-        (None, NodeKind::Ghost) => "(dangling link — no file to preview)".to_string(),
-        (None, NodeKind::Tag) => "(tag node — no file)".to_string(),
+        (None, NodeKind::Ghost) => "(dangling link, no file to preview)".to_string(),
+        (None, NodeKind::Tag) => "(tag node, no file)".to_string(),
         (None, _) => String::new(),
     };
     Preview {
@@ -590,7 +590,7 @@ fn adjacency(graph: &Graph) -> Vec<Vec<usize>> {
     adj
 }
 
-/// Node id of the highest-degree node — the default focus / "home".
+/// Node id of the highest-degree node, the default focus / "home".
 fn most_connected(graph: &Graph) -> usize {
     graph
         .nodes
@@ -1001,7 +1001,7 @@ mod tests {
         let json = star().to_json();
         let mut view = GraphView::from_graph_json(&json, PathBuf::from("."), embed_opts()).unwrap();
 
-        // Draw into a cell inside an 80x24 screen — proves it honours the given area.
+        // Draw into a cell inside an 80x24 screen, proving it honours the given area.
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
         term.draw(|f| view.render(f, Rect::new(20, 2, 40, 18)))
             .unwrap();

@@ -1,5 +1,5 @@
 //! Vault discovery + per-file scanning: frontmatter, wikilinks, markdown links, tags.
-//! No graph building here — this layer just turns bytes into raw facts (see graph.rs).
+//! No graph building here; this layer just turns bytes into raw facts (see graph.rs).
 
 use ignore::WalkBuilder;
 use regex::Regex;
@@ -177,7 +177,7 @@ fn split_frontmatter(raw: &str) -> (Option<&str>, &str) {
 
 /// Pull a flat string list out of a frontmatter key, handling both
 /// `key: [a, b]` (inline) and a `key:` / `- item` block.
-/// flat string lists only — nested/mapped YAML needs a real parser; swap one in then.
+/// flat string lists only; nested/mapped YAML needs a real parser, so swap one in then.
 fn fm_list(fm: &str, key: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut in_block = false;

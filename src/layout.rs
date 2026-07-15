@@ -1,5 +1,5 @@
 //! Force-directed layout: Coulomb repulsion + Hooke springs + gravity + cooling.
-//! Repulsion is a naive O(n²) all-pairs pass — fine to ~2k nodes; past that, a
+//! Repulsion is a naive O(n²) all-pairs pass, fine to ~2k nodes; past that, a
 //! Barnes–Hut quadtree (θ≈0.8) is the standard next step.
 
 use crate::graph::Graph;
@@ -26,7 +26,7 @@ impl Default for LayoutParams {
     }
 }
 
-/// Deterministic splitmix64 — all we need is reproducible seeding, no `rand` dependency.
+/// Deterministic splitmix64. All we need is reproducible seeding, so there is no `rand` dependency.
 struct Rng(u64);
 impl Rng {
     fn unit(&mut self) -> f64 {
@@ -143,7 +143,7 @@ pub fn layout(g: &mut Graph, p: &LayoutParams) {
     }
 }
 
-/// Center the centroid at the origin and scale so the largest extent is 1 — gives
+/// Center the centroid at the origin and scale so the largest extent is 1, which gives
 /// downstream rendering a predictable, seed-stable coordinate box.
 fn normalize(px: &mut [f64], py: &mut [f64]) {
     let n = px.len() as f64;

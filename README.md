@@ -3,7 +3,7 @@
 An Obsidian-style markdown link-graph viewer that runs **inside your terminal**,
 with modal, vim/helix-flavored navigation. Point it at a folder of notes and it
 parses the links, lays the graph out with a force simulation, and draws it with
-Braille subpixels — then you move around with `hjkl`.
+Braille subpixels, then you move around with `hjkl`.
 
 ```
 climdg ~/notes
@@ -92,7 +92,7 @@ Parse -> graph -> force layout -> render, each layer independently testable:
   case-insensitive basename); unresolved links become dim "ghost" nodes.
 - **Layout** is Coulomb repulsion + Hooke springs (rest length grows with combined
   degree) + gravity + linear cooling, normalized to a unit box. Seeded splitmix64
-  PRNG means deterministic output and no `rand` dependency. O(n²) repulsion — fine
+  PRNG means deterministic output and no `rand` dependency. O(n²) repulsion, fine
   to a few thousand nodes.
 - **Render** uses ratatui's Canvas with the Braille marker (2×4 subpixels/cell).
 
@@ -101,7 +101,7 @@ Parse -> graph -> force layout -> render, each layer independently testable:
 | OS | Status |
 |---|---|
 | macOS | Tested (primary target). |
-| Linux | Builds + tests in CI; should work — please report issues. |
+| Linux | Builds + tests in CI; should work. Please report issues. |
 | Windows | Experimental: builds in CI (non-blocking), not yet verified end-to-end. |
 
 ## Roadmap
@@ -110,7 +110,7 @@ Parse -> graph -> force layout -> render, each layer independently testable:
 - **Windows**: verify the TUI (raw mode, alt-screen, `$EDITOR` suspend/resume) and
   path handling end-to-end, then make CI blocking.
 - TOML config (`~/.config/climdg/config.toml`, per-vault `.climdg.toml`) and
-  remappable keybindings — CLI flags cover the settings today, so this is about
+  remappable keybindings. CLI flags cover the settings today, so this is about
   persistence.
 - Live file-watch / rescan (currently an explicit non-goal).
 - Richer markdown rendering in the preview pane.
@@ -118,7 +118,7 @@ Parse -> graph -> force layout -> render, each layer independently testable:
 ## Contributing
 
 Issues and PRs welcome. CI enforces `cargo fmt --check`, `cargo clippy -D warnings`,
-and `cargo test` — run those locally before pushing. The codebase is one crate
+and `cargo test`. Run those locally before pushing. The codebase is one crate
 (`parse` -> `graph` -> `layout` -> `tui`); the git history is a clean phase-by-phase
 build if you want the tour.
 

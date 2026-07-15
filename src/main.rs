@@ -1,4 +1,4 @@
-//! climdg — a terminal markdown link-graph viewer. Build the graph from a vault
+//! climdg: a terminal markdown link-graph viewer. Build the graph from a vault
 //! directory, or read a prebuilt one on stdin (`--graph -`) so another tool can
 //! supply its own model; lay it out, then render/navigate it (or export it headless).
 
@@ -53,7 +53,7 @@ struct Cli {
     #[arg(long, value_delimiter = ',', default_value = "md,markdown")]
     ext: Vec<String>,
 
-    /// Layout RNG seed — same seed gives the same layout every run
+    /// Layout RNG seed; the same seed gives the same layout every run
     #[arg(long, default_value_t = 42)]
     seed: u64,
 
@@ -214,7 +214,7 @@ fn read_source(src: &str) -> std::io::Result<String> {
 
 /// Re-point stdin (fd 0) at the terminal after a graph was piped in, so the TUI's
 /// key reader has a tty on fd 0. crossterm reads keys from fd 0 when it is a tty and
-/// otherwise opens `/dev/tty` itself — but that fallback fails to register the event
+/// otherwise opens `/dev/tty` itself, but that fallback fails to register the event
 /// reader on some setups ("Failed to initialize input reader"). We only get here on
 /// the interactive path, where stdout is already a verified tty, so we duplicate it
 /// onto fd 0: same terminal, guaranteed registerable (it is the one we draw to).

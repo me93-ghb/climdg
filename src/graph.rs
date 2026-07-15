@@ -23,7 +23,7 @@ pub enum EdgeKind {
 }
 
 // The layout fields (`degree`, `x`, `y`) are computed by climdg, so a tool feeding a
-// graph on stdin may omit them — `#[serde(default)]` fills them and `recompute_degrees`
+// graph on stdin may omit them; `#[serde(default)]` fills them and `recompute_degrees`
 // + `layout` overwrite them. An edge needs only `source`/`target`; `weight`/`kind` default.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Node {
@@ -38,7 +38,7 @@ pub struct Node {
     pub x: f64, // layout position (set by layout::layout); 0.0 until laid out
     #[serde(default)]
     pub y: f64,
-    // no velocity field — the cooling-capped integrator doesn't need one.
+    // no velocity field; the cooling-capped integrator doesn't need one.
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,7 +115,7 @@ impl<'a> Resolver<'a> {
         if self.rel_set.contains_key(with_md.as_str()) {
             return Some(with_md);
         }
-        // basename (unique preferred, else first sorted — deterministic)
+        // basename (unique preferred, else first sorted, so it stays deterministic)
         let base = basename_no_ext(&t);
         if let Some(v) = self.by_base.get(&base) {
             return Some(v[0].to_string());
@@ -275,13 +275,13 @@ impl Graph {
     /// Reject a fed graph that would break the invariants the layout, renderer, and
     /// exporter rely on: ids must be `0..n` in order, every edge must reference a
     /// node in range, and every path must stay inside the vault.
-    /// This is a trust boundary — the JSON is external input.
+    /// This is a trust boundary: the JSON is external input.
     pub fn validate(&self) -> Result<(), String> {
         let n = self.nodes.len();
         for (i, node) in self.nodes.iter().enumerate() {
             if node.id != i {
                 return Err(format!(
-                    "node at position {i} has id {} — ids must be 0..n in order",
+                    "node at position {i} has id {}; ids must be 0..n in order",
                     node.id
                 ));
             }
@@ -298,7 +298,7 @@ impl Graph {
                 });
                 if is_escaping {
                     return Err(format!(
-                        "node {i} has path {p:?} — paths must stay inside the vault \
+                        "node {i} has path {p:?}; paths must stay inside the vault \
                          (no absolute paths, no `..`)"
                     ));
                 }
@@ -328,9 +328,9 @@ impl Graph {
     }
 
     pub fn to_dot(&self) -> String {
-        // Positions are baked in — render with `neato -n -Tsvg` (or fdp) to honor them.
+        // Positions are baked in, so render with `neato -n -Tsvg` (or fdp) to honor them.
         const SCALE: f64 = 400.0; // unit box -> points, so nodes don't overlap
-        let mut s = String::from("// climdg layout — render: neato -n -Tsvg this.dot\ndigraph climdg {\n  node [shape=ellipse];\n");
+        let mut s = String::from("// climdg layout; render: neato -n -Tsvg this.dot\ndigraph climdg {\n  node [shape=ellipse];\n");
         for n in &self.nodes {
             let shape = match n.kind {
                 NodeKind::Note => "ellipse",
@@ -555,7 +555,7 @@ mod tests {
 
     #[test]
     fn from_json_defaults_layout_fields_and_recomputes_degree() {
-        // A producer supplies only topology — no x/y/degree, no edge weight/kind.
+        // A producer supplies only topology: no x/y/degree, no edge weight/kind.
         let json = r#"{
             "nodes": [
                 {"id": 0, "kind": "note", "label": "A"},
