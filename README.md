@@ -121,7 +121,3 @@ Issues and PRs welcome. CI enforces `cargo fmt --check`, `cargo clippy -D warnin
 and `cargo test`. Run those locally before pushing. The codebase is one crate
 (`parse` -> `graph` -> `layout` -> `tui`); the git history is a clean phase-by-phase
 build if you want the tour.
-
-## License
-
-[MIT](LICENSE) © me93-ghb
