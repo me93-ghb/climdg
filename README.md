@@ -1,5 +1,7 @@
 # climdg
 
+[![stars](https://afterglow.watch/badge/me93-ghb/climdg)](https://afterglow.watch/rankings)
+
 An Obsidian-style markdown link-graph viewer that runs **inside your terminal**,
 with modal, vim/helix-flavored navigation. Point it at a folder of notes and it
 parses the links, lays the graph out with a force simulation, and draws it with
@@ -121,3 +123,10 @@ Issues and PRs welcome. CI enforces `cargo fmt --check`, `cargo clippy -D warnin
 and `cargo test`. Run those locally before pushing. The codebase is one crate
 (`parse` -> `graph` -> `layout` -> `tui`); the git history is a clean phase-by-phase
 build if you want the tour.
+
+## Star history
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://afterglow.watch/badge/me93-ghb/climdg?style=card&theme=dark">
+  <img src="https://afterglow.watch/badge/me93-ghb/climdg?style=card" alt="Star history for climdg" width="420" height="150">
+</picture>
